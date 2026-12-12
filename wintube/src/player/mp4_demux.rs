@@ -6,6 +6,7 @@ use anyhow::{anyhow, Result};
 pub struct VideoSample {
     pub offset: usize,
     pub size: usize,
+    pub dts_ms: u64,
     pub pts_ms: u64,
     pub duration_ms: u64,
     pub is_keyframe: bool,
@@ -366,6 +367,7 @@ impl Mp4VideoTrack {
                 0
             };
 
+            let dts_ms = (self.frag_acc_ticks * 1000) / ts;
             let pts_ticks = (self.frag_acc_ticks as i64 + cto_ticks).max(0) as u64;
             let pts_ms = (pts_ticks * 1000) / ts;
             let duration_ms = ((dur as u64 * 1000) / ts).max(16);
@@ -376,6 +378,7 @@ impl Mp4VideoTrack {
                 self.samples.push(VideoSample {
                     offset: running_offset,
                     size,
+                    dts_ms,
                     pts_ms,
                     duration_ms,
                     is_keyframe,
@@ -651,6 +654,7 @@ fn parse_video_trak(
         samples.push(VideoSample {
             offset,
             size,
+            dts_ms: pts_ms,
             pts_ms,
             duration_ms,
             is_keyframe,

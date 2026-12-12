@@ -10,7 +10,7 @@ build = "build.rs"
 # - Zero OpenSSL / aws-lc-sys / ring C compilation on Windows (uses Windows built-in SChannel via pure-Rust FFI)
 # - Zero FFmpeg / mpv / yt-dlp / Python / CMake / Visual Studio Build Tools required
 [dependencies]
-slint = { version = "1.9.2", default-features = false, features = [
+slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
     "std",
     "backend-winit",
@@ -37,4 +37,9 @@ window-vibrancy = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 
 [build-dependencies]
-slint-build = "1.9.2"
+slint-build = "1.19.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

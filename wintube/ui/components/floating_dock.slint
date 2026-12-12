@@ -150,6 +150,7 @@ export component FloatingDock inherits Rectangle {
     height: 58px;
     border-radius: 29px;
     background: Theme.dock-glass;
+    backdrop-blur: 20px;
     border-width: 1px;
     border-color: root.folded ? ((root.offline-mode && root.active-tab == 0) ? #f59e0b88 : Theme.accent) : Theme.border-strong;
     clip: true;
@@ -159,6 +160,14 @@ export component FloatingDock inherits Rectangle {
 
     animate width { duration: 240ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate border-color { duration: 200ms; easing: ease-out; }
+
+    // Subtle frosted glass top rim highlight
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 29px;
+        background: @linear-gradient(180deg, #ffffff1c 0%, #ffffff05 38%, transparent 100%);
+    }
 
     if root.folded: Rectangle {
         width: 100%;

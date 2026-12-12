@@ -143,20 +143,19 @@ export component VideoPlayerView inherits VerticalLayout {
         }
     }
 
-    // Video Viewport with Hardware-Accelerated Ambient Mode Glow (controlled from Settings)
+    // Video Viewport with lightweight Hardware-Accelerated Ambient Mode Glow (controlled from Settings)
     Rectangle {
         height: 480px;
         border-radius: Theme.radius-lg;
         background: #000000;
         border-width: 1px;
         border-color: root.ambient-mode ? root.ambient-color.with-alpha(0.45) : Theme.border-hairline;
-        drop-shadow-blur: root.ambient-mode ? 78px : 0px;
-        drop-shadow-color: root.ambient-mode ? root.ambient-color.with-alpha(0.55) : transparent;
-        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: root.ambient-mode ? 30px : 0px;
+        drop-shadow-color: root.ambient-mode ? root.ambient-color.with-alpha(0.42) : transparent;
+        drop-shadow-offset-y: 6px;
 
-        animate drop-shadow-color { duration: 420ms; easing: ease-out; }
-        animate drop-shadow-blur { duration: 320ms; easing: ease-out; }
-        animate border-color { duration: 420ms; easing: ease-out; }
+        animate drop-shadow-color { duration: 360ms; easing: ease-out; }
+        animate border-color { duration: 360ms; easing: ease-out; }
 
         Rectangle {
             width: 100%;
@@ -178,7 +177,8 @@ export component VideoPlayerView inherits VerticalLayout {
                 width: Math.min(parent.width - 64px, Math.max(220px, status-txt.preferred-width + 36px));
                 height: 40px;
                 border-radius: 20px;
-                background: #0b101ce0;
+                background: #0b101ca8;
+                backdrop-blur: 14px;
                 border-width: 1px;
                 border-color: Theme.border-strong;
 
@@ -198,7 +198,8 @@ export component VideoPlayerView inherits VerticalLayout {
                 width: parent.width - 32px;
                 height: 76px;
                 border-radius: Theme.radius-md;
-                background: #0b0e16d6;
+                background: #0b0e1699;
+                backdrop-blur: 16px;
                 border-width: 1px;
                 border-color: Theme.border-strong;
 

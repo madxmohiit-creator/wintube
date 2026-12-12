@@ -23,9 +23,13 @@ export global Theme {
         preset-index == 2 ? #181a28 :
                             #26221e;
 
-    out property <color> dock-glass: #111827f5;
+    out property <color> dock-glass:
+        preset-index == 0 ? #11152096 :
+        preset-index == 1 ? #0c172896 :
+        preset-index == 2 ? #0c0d1696 :
+                            #19151296;
     out property <color> border-hairline: #94c5ff1f;
-    out property <color> border-strong: #94c5ff3d;
+    out property <color> border-strong: #c8e2ff38;
 
     out property <color> accent:
         preset-index == 0 ? #e50914 :

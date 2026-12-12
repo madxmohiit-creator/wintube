@@ -8,6 +8,7 @@ mod storage;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -54,8 +55,14 @@ fn main() -> Result<()> {
 
     let ui_weak = ui.as_weak();
     let pip_weak = pip.as_weak();
+    let pip_open = Arc::new(AtomicBool::new(false));
 
-    let player_tx = VideoEngine::spawn(rt.clone(), ui_weak.clone(), pip_weak.clone());
+    let player_tx = VideoEngine::spawn(
+        rt.clone(),
+        ui_weak.clone(),
+        pip_weak.clone(),
+        pip_open.clone(),
+    );
     let download_manager = Arc::new(DownloadManager::new(
         rt.clone(),
         db.clone(),
@@ -710,11 +717,13 @@ fn main() -> Result<()> {
     {
         let pip_handle = pip_weak.clone();
         let ui_handle = ui_weak.clone();
+        let pip_flag = pip_open.clone();
         ui.on_open_pip(move || {
             if let (Some(app), Some(pip_win)) = (ui_handle.upgrade(), pip_handle.upgrade()) {
                 pip_win.set_video_title(app.get_current_video().title);
                 pip_win.set_is_playing(app.get_is_playing());
                 app.set_player_open(false);
+                pip_flag.store(true, Ordering::Relaxed);
                 let _ = pip_win.show();
             }
         });
@@ -728,8 +737,10 @@ fn main() -> Result<()> {
     {
         let pip_handle = pip_weak.clone();
         let ui_handle = ui_weak.clone();
+        let pip_flag = pip_open.clone();
         pip.on_restore_main(move || {
             if let (Some(app), Some(pip_win)) = (ui_handle.upgrade(), pip_handle.upgrade()) {
+                pip_flag.store(false, Ordering::Relaxed);
                 let _ = pip_win.hide();
                 app.set_player_open(true);
             }
@@ -737,7 +748,9 @@ fn main() -> Result<()> {
     }
     {
         let pip_handle = pip_weak.clone();
+        let pip_flag = pip_open.clone();
         pip.on_close_pip(move || {
+            pip_flag.store(false, Ordering::Relaxed);
             if let Some(pip_win) = pip_handle.upgrade() {
                 let _ = pip_win.hide();
             }

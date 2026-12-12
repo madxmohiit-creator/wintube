@@ -1,20 +1,51 @@
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reqwest::Client;
 use rusty_h264::Decoder as H264Decoder;
-use slint::{Image, SharedString, Weak};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use crate::player::audio::spawn_audio_thread;
 use crate::player::mp4_demux::Mp4VideoTrack;
-use crate::player::yuv::{i420_to_rgb8_buffer, sample_ambient_rgb};
+use crate::player::yuv::{i420_to_rgba8_buffer, sample_ambient_rgb};
 use crate::{AppWindow, PipWindow};
+
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(uPeriod: u32) -> u32;
+    fn timeEndPeriod(uPeriod: u32) -> u32;
+}
+
+/// Raises Windows kernel sleep precision from 15.6 ms to 1 ms while video is playing,
+/// eliminating 24/30/60 fps frame-pacing judder.
+struct HighResTimerGuard;
+
+impl HighResTimerGuard {
+    fn enable() -> Self {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        Self
+    }
+}
+
+impl Drop for HighResTimerGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum PlayerCommand {
@@ -51,7 +82,7 @@ impl GrowingMediaBuffer {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(GrowingInner {
-                data: Vec::new(),
+                data: Vec::with_capacity(2 * 1024 * 1024),
                 total_len: None,
                 eof: false,
                 failed: false,
@@ -64,11 +95,20 @@ impl GrowingMediaBuffer {
     pub fn set_total_len(&self, total: u64) {
         if let Ok(mut g) = self.inner.lock() {
             g.total_len = Some(total);
+            // Pre-allocate up to 48 MB so growing the buffer never causes mid-playback memcpy stalls
+            let target = (total as usize).min(48 * 1024 * 1024);
+            if g.data.capacity() < target {
+                let extra = target.saturating_sub(g.data.len());
+                g.data.reserve(extra);
+            }
             self.cv.notify_all();
         }
     }
 
     pub fn append(&self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
         if let Ok(mut g) = self.inner.lock() {
             g.data.extend_from_slice(chunk);
             self.cv.notify_all();
@@ -116,7 +156,7 @@ impl GrowingMediaBuffer {
             if now >= deadline {
                 break;
             }
-            let wait_for = (deadline - now).min(Duration::from_millis(40));
+            let wait_for = (deadline - now).min(Duration::from_millis(30));
             let (guard, _) = match self.cv.wait_timeout(g, wait_for) {
                 Ok(res) => res,
                 Err(_) => return false,
@@ -145,7 +185,7 @@ impl GrowingMediaBuffer {
             if now >= deadline {
                 return false;
             }
-            let wait_for = (deadline - now).min(Duration::from_millis(40));
+            let wait_for = (deadline - now).min(Duration::from_millis(30));
             let (guard, _) = match self.cv.wait_timeout(g, wait_for) {
                 Ok(res) => res,
                 Err(_) => return false,
@@ -194,7 +234,7 @@ impl Read for GrowingMediaReader {
             let (guard, _) = self
                 .buf
                 .cv
-                .wait_timeout(g, Duration::from_millis(40))
+                .wait_timeout(g, Duration::from_millis(30))
                 .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "lock poisoned"))?;
             g = guard;
         }
@@ -242,15 +282,23 @@ struct ActiveSession {
     video_buf: Option<Arc<GrowingMediaBuffer>>,
     audio_buf: Arc<GrowingMediaBuffer>,
     duration_secs: Arc<Mutex<f64>>,
+    position_ms: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     load_stop: Arc<AtomicBool>,
     play_stop: Arc<AtomicBool>,
 }
 
+struct ReadyFrame {
+    rgba: SharedPixelBuffer<Rgba8Pixel>,
+    dts_ms: u64,
+    total_ms: f64,
+    ambient: Option<(u8, u8, u8)>,
+}
+
 /// 100% standalone pure-Rust native media engine:
-/// - Streams progressive MP4 & fragmented DASH MP4 (fMP4) in chunks so playback starts in ~1 second
-/// - Decodes H.264 video (rusty_h264) + AAC audio (Symphonia + CPAL WASAPI with automatic resampling)
+/// - Streams progressive MP4 & fragmented DASH MP4 (fMP4) with batched Range downloads
+/// - Pipelined 2-thread H.264 decode + 1ms Windows high-res frame pacing locked to WASAPI audio clock
 /// - Zero WebView, zero iframe, zero FFmpeg/mpv/yt-dlp, zero embed restrictions
 pub struct VideoEngine;
 
@@ -259,11 +307,13 @@ impl VideoEngine {
         rt: Arc<Runtime>,
         ui_weak: Weak<AppWindow>,
         pip_weak: Weak<PipWindow>,
+        pip_open: Arc<AtomicBool>,
     ) -> UnboundedSender<PlayerCommand> {
         let (tx, mut rx) = mpsc::unbounded_channel::<PlayerCommand>();
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new());
 
@@ -273,7 +323,6 @@ impl VideoEngine {
             let mut is_playing = false;
             let mut is_muted = false;
             let mut audio_only = false;
-            let mut position_ms: u64 = 0;
             let mut active: Option<ActiveSession> = None;
 
             while let Some(cmd) = rx.recv().await {
@@ -296,7 +345,6 @@ impl VideoEngine {
                             prev.load_stop.store(true, Ordering::Relaxed);
                         }
 
-                        position_ms = 0;
                         is_playing = true;
 
                         let ui_c = ui_weak.clone();
@@ -320,6 +368,7 @@ impl VideoEngine {
                         let load_stop = Arc::new(AtomicBool::new(false));
                         let play_stop = Arc::new(AtomicBool::new(false));
                         let duration_secs = Arc::new(Mutex::new(240.0f64));
+                        let position_ms = Arc::new(AtomicU64::new(0));
 
                         let video_buf = video_url.as_ref().map(|v_url| {
                             let buf = GrowingMediaBuffer::new();
@@ -358,6 +407,7 @@ impl VideoEngine {
                             video_buf.clone(),
                             audio_buf.clone(),
                             duration_secs.clone(),
+                            position_ms.clone(),
                             0,
                             audio_only,
                             paused.clone(),
@@ -365,12 +415,14 @@ impl VideoEngine {
                             play_stop.clone(),
                             ui_weak.clone(),
                             pip_weak.clone(),
+                            pip_open.clone(),
                         );
 
                         active = Some(ActiveSession {
                             video_buf,
                             audio_buf,
                             duration_secs,
+                            position_ms,
                             paused,
                             muted,
                             load_stop,
@@ -418,6 +470,7 @@ impl VideoEngine {
                         });
                         if let Some(prev) = active.take() {
                             prev.play_stop.store(true, Ordering::Relaxed);
+                            let resume_ms = prev.position_ms.load(Ordering::Relaxed);
                             let paused = Arc::new(AtomicBool::new(!is_playing));
                             let muted = Arc::new(AtomicBool::new(is_muted));
                             let play_stop = Arc::new(AtomicBool::new(false));
@@ -425,18 +478,21 @@ impl VideoEngine {
                                 prev.video_buf.clone(),
                                 prev.audio_buf.clone(),
                                 prev.duration_secs.clone(),
-                                position_ms,
+                                prev.position_ms.clone(),
+                                resume_ms,
                                 audio_only,
                                 paused.clone(),
                                 muted.clone(),
                                 play_stop.clone(),
                                 ui_weak.clone(),
                                 pip_weak.clone(),
+                                pip_open.clone(),
                             );
                             active = Some(ActiveSession {
                                 video_buf: prev.video_buf,
                                 audio_buf: prev.audio_buf,
                                 duration_secs: prev.duration_secs,
+                                position_ms: prev.position_ms,
                                 paused,
                                 muted,
                                 load_stop: prev.load_stop,
@@ -449,8 +505,10 @@ impl VideoEngine {
                             prev.play_stop.store(true, Ordering::Relaxed);
                             let dur = prev.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
                             let total_ms = (dur * 1000.0) as u64;
-                            position_ms = (position_ms as i64 + delta_secs * 1000)
+                            let cur_ms = prev.position_ms.load(Ordering::Relaxed);
+                            let target_ms = (cur_ms as i64 + delta_secs * 1000)
                                 .clamp(0, total_ms as i64) as u64;
+                            prev.position_ms.store(target_ms, Ordering::Relaxed);
 
                             let paused = Arc::new(AtomicBool::new(!is_playing));
                             let muted = Arc::new(AtomicBool::new(is_muted));
@@ -460,19 +518,22 @@ impl VideoEngine {
                                 prev.video_buf.clone(),
                                 prev.audio_buf.clone(),
                                 prev.duration_secs.clone(),
-                                position_ms,
+                                prev.position_ms.clone(),
+                                target_ms,
                                 audio_only,
                                 paused.clone(),
                                 muted.clone(),
                                 play_stop.clone(),
                                 ui_weak.clone(),
                                 pip_weak.clone(),
+                                pip_open.clone(),
                             );
 
                             active = Some(ActiveSession {
                                 video_buf: prev.video_buf,
                                 audio_buf: prev.audio_buf,
                                 duration_secs: prev.duration_secs,
+                                position_ms: prev.position_ms,
                                 paused,
                                 muted,
                                 load_stop: prev.load_stop,
@@ -485,7 +546,8 @@ impl VideoEngine {
                             prev.play_stop.store(true, Ordering::Relaxed);
                             let dur = prev.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
                             let total_ms = (dur * 1000.0) as u64;
-                            position_ms = ((ratio.clamp(0.0, 1.0)) * total_ms as f64) as u64;
+                            let target_ms = ((ratio.clamp(0.0, 1.0)) * total_ms as f64) as u64;
+                            prev.position_ms.store(target_ms, Ordering::Relaxed);
 
                             let paused = Arc::new(AtomicBool::new(!is_playing));
                             let muted = Arc::new(AtomicBool::new(is_muted));
@@ -495,19 +557,22 @@ impl VideoEngine {
                                 prev.video_buf.clone(),
                                 prev.audio_buf.clone(),
                                 prev.duration_secs.clone(),
-                                position_ms,
+                                prev.position_ms.clone(),
+                                target_ms,
                                 audio_only,
                                 paused.clone(),
                                 muted.clone(),
                                 play_stop.clone(),
                                 ui_weak.clone(),
                                 pip_weak.clone(),
+                                pip_open.clone(),
                             );
 
                             active = Some(ActiveSession {
                                 video_buf: prev.video_buf,
                                 audio_buf: prev.audio_buf,
                                 duration_secs: prev.duration_secs,
+                                position_ms: prev.position_ms,
                                 paused,
                                 muted,
                                 load_stop: prev.load_stop,
@@ -558,12 +623,14 @@ fn spawn_media_loader(
             return;
         }
 
-        // First Range request (1.5 MB) lets playback begin in ~0.5–1.5s and reveals exact total size
-        const FIRST_CHUNK: u64 = 1_572_864;
-        const NEXT_CHUNK: u64 = 2_621_440;
+        // 1 MB initial chunk starts playback quickly; 6 MB follow-up chunks minimize HTTP round-trip gaps.
+        const FIRST_CHUNK: u64 = 1_048_576;
+        const NEXT_CHUNK: u64 = 6_291_456;
+        const BATCH_FLUSH_BYTES: usize = 65_536;
 
         let mut offset: u64 = 0;
         let mut total_size: Option<u64> = None;
+        let mut staging: Vec<u8> = Vec::with_capacity(BATCH_FLUSH_BYTES * 2);
 
         while !stop.load(Ordering::Relaxed) {
             if let Some(total) = total_size {
@@ -592,7 +659,7 @@ fn spawn_media_loader(
                         buf.mark_failed(format!("Network error: {err}"));
                         return;
                     }
-                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                     continue;
                 }
             };
@@ -620,6 +687,8 @@ fn spawn_media_loader(
 
             let mut stream = resp.bytes_stream();
             let mut got_this_range: u64 = 0;
+            staging.clear();
+
             while let Some(item) = stream.next().await {
                 if stop.load(Ordering::Relaxed) {
                     return;
@@ -628,11 +697,26 @@ fn spawn_media_loader(
                     Ok(bytes) => {
                         if !bytes.is_empty() {
                             got_this_range += bytes.len() as u64;
-                            buf.append(&bytes);
+                            staging.extend_from_slice(&bytes);
+                            // Flush sooner during initial header burst, then batch every 64 KB to cut lock contention
+                            let flush_limit = if offset + got_this_range < 256 * 1024 {
+                                16_384
+                            } else {
+                                BATCH_FLUSH_BYTES
+                            };
+                            if staging.len() >= flush_limit {
+                                buf.append(&staging);
+                                staging.clear();
+                            }
                         }
                     }
                     Err(_) => break,
                 }
+            }
+
+            if !staging.is_empty() {
+                buf.append(&staging);
+                staging.clear();
             }
 
             offset += got_this_range;
@@ -650,6 +734,7 @@ fn spawn_playback_workers(
     video_buf_opt: Option<Arc<GrowingMediaBuffer>>,
     audio_buf: Arc<GrowingMediaBuffer>,
     duration_shared: Arc<Mutex<f64>>,
+    position_shared: Arc<AtomicU64>,
     start_ms: u64,
     audio_only: bool,
     paused: Arc<AtomicBool>,
@@ -657,11 +742,17 @@ fn spawn_playback_workers(
     stop: Arc<AtomicBool>,
     ui_weak: Weak<AppWindow>,
     pip_weak: Weak<PipWindow>,
+    pip_open: Arc<AtomicBool>,
 ) {
-    // 1. Standalone pure-Rust streaming AAC/MP4 audio output thread (Symphonia + CPAL WASAPI)
+    let audio_clock_ms = Arc::new(AtomicU64::new(start_ms));
+    let audio_clock_active = Arc::new(AtomicBool::new(false));
+
+    // 1. Standalone pure-Rust streaming AAC/MP4 audio thread (publishes sample-accurate WASAPI clock)
     let _audio = spawn_audio_thread(
         audio_buf,
         start_ms / 1000,
+        audio_clock_ms.clone(),
+        audio_clock_active.clone(),
         paused.clone(),
         muted,
         stop.clone(),
@@ -676,14 +767,148 @@ fn spawn_playback_workers(
         return;
     };
 
-    // 2. Standalone pure-Rust streaming H.264 video decoding & frame pacing thread (rusty_h264 + BT.709 YUV->RGB)
+    // 2. Bounded 5-frame decoded RGBA jitter buffer decoupling H.264 decode spikes from frame presentation
+    let (frame_tx, frame_rx) = sync_channel::<ReadyFrame>(5);
+
+    // 2a. Frame Presenter Thread: 1ms Windows timer precision + WASAPI clock lock + UI backpressure
+    let pres_paused = paused.clone();
+    let pres_stop = stop.clone();
+    let pres_audio_clock = audio_clock_ms.clone();
+    let pres_audio_active = audio_clock_active.clone();
+    let pres_pos = position_shared;
+    let pres_ui = ui_weak.clone();
+    let pres_pip = pip_weak;
+    let pres_pip_open = pip_open;
+
     std::thread::spawn(move || {
-        // Wait for `moov` (and first `moof`+`mdat` for fMP4) to arrive
+        let _timer_guard = HighResTimerGuard::enable();
+        let frame_pending = Arc::new(AtomicBool::new(false));
+        let mut wall_origin = Instant::now();
+        let mut paused_accum = Duration::ZERO;
+        let mut base_dts: Option<u64> = None;
+        let mut last_displayed_sec: u64 = u64::MAX;
+
+        'frames: while let Ok(frame) = frame_rx.recv() {
+            if pres_stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            if pres_paused.load(Ordering::Relaxed) {
+                let pause_start = Instant::now();
+                while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+                paused_accum += pause_start.elapsed();
+                if pres_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+
+            let anchor_dts = match base_dts {
+                Some(b) => b,
+                None => {
+                    wall_origin = Instant::now();
+                    paused_accum = Duration::ZERO;
+                    set_ui_status(&pres_ui, "");
+                    base_dts = Some(frame.dts_ms);
+                    frame.dts_ms
+                }
+            };
+
+            // Pace smoothly to WASAPI audio clock once active, or high-res wall clock otherwise
+            loop {
+                if pres_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if pres_paused.load(Ordering::Relaxed) {
+                    let pause_start = Instant::now();
+                    while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(12));
+                    }
+                    paused_accum += pause_start.elapsed();
+                    continue;
+                }
+
+                let now_ms = if pres_audio_active.load(Ordering::Relaxed) {
+                    pres_audio_clock.load(Ordering::Relaxed)
+                } else {
+                    anchor_dts + wall_origin.elapsed().saturating_sub(paused_accum).as_millis() as u64
+                };
+
+                if frame.dts_ms <= now_ms {
+                    // Drop severely stale frame so video immediately snaps back in sync with audio
+                    if now_ms.saturating_sub(frame.dts_ms) > 70 && last_displayed_sec != u64::MAX {
+                        continue 'frames;
+                    }
+                    break;
+                }
+
+                let wait_ms = frame.dts_ms - now_ms;
+                if wait_ms > 2000 {
+                    // Discontinuity or seek jump — re-anchor wall clock
+                    wall_origin = Instant::now();
+                    paused_accum = Duration::ZERO;
+                    base_dts = Some(frame.dts_ms);
+                    break;
+                }
+                let sleep_ms = wait_ms.min(12);
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+
+            pres_pos.store(frame.dts_ms, Ordering::Relaxed);
+
+            // UI backpressure: never flood Slint's event loop if the previous frame is still uploading
+            if frame_pending
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                continue;
+            }
+
+            let elapsed_secs = frame.dts_ms / 1000;
+            let time_text = if elapsed_secs != last_displayed_sec {
+                last_displayed_sec = elapsed_secs;
+                Some(format!("{}:{:02}", elapsed_secs / 60, elapsed_secs % 60))
+            } else {
+                None
+            };
+            let progress = (frame.dts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
+            let ui_c = pres_ui.clone();
+            let pip_c = pres_pip.clone();
+            let update_pip = pres_pip_open.load(Ordering::Relaxed);
+            let pending_done = frame_pending.clone();
+            let rgba_buf = frame.rgba;
+            let ambient = frame.ambient;
+
+            let _ = slint::invoke_from_event_loop(move || {
+                let img = Image::from_rgba8(rgba_buf);
+                if let Some(app) = ui_c.upgrade() {
+                    app.set_video_frame(img.clone());
+                    app.set_playback_progress(progress);
+                    if let Some(txt) = time_text {
+                        app.set_current_time_text(SharedString::from(txt.as_str()));
+                    }
+                    if let Some((r, g, b)) = ambient {
+                        app.set_ambient_color(slint::Color::from_rgb_u8(r, g, b));
+                    }
+                }
+                if update_pip {
+                    if let Some(pip) = pip_c.upgrade() {
+                        pip.set_video_frame(img);
+                    }
+                }
+                pending_done.store(false, Ordering::Release);
+            });
+        }
+    });
+
+    // 2b. H.264 Decode + Fast YUV->RGBA Worker Thread
+    std::thread::spawn(move || {
         let parse_deadline = Instant::now() + Duration::from_secs(14);
         let mut track_opt: Option<Mp4VideoTrack> = None;
 
         while Instant::now() < parse_deadline && !stop.load(Ordering::Relaxed) {
-            video_buf.wait_for_at_least(96 * 1024, &stop, Duration::from_millis(200));
+            video_buf.wait_for_at_least(96 * 1024, &stop, Duration::from_millis(160));
             if let Some(Ok(parsed)) = video_buf.with_bytes(Mp4VideoTrack::parse) {
                 if !parsed.samples.is_empty() || video_buf.is_finished() {
                     track_opt = Some(parsed);
@@ -696,7 +921,7 @@ fn spawn_playback_workers(
                 }
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(35));
         }
 
         let Some(mut track) = track_opt else {
@@ -715,11 +940,8 @@ fn spawn_playback_workers(
 
         let mut decoder = H264Decoder::new();
         let start_idx = track.find_keyframe_index_for_ms(start_ms);
-        let base_pts = track.samples.get(start_idx).map(|s| s.pts_ms).unwrap_or(0);
-        let mut clock_origin = Instant::now();
-        let mut paused_accum = Duration::ZERO;
-        let mut first_frame_rendered = false;
         let mut idx = start_idx;
+        let mut decoded_count: u64 = 0;
 
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -727,17 +949,10 @@ fn spawn_playback_workers(
             }
 
             if paused.load(Ordering::Relaxed) {
-                let pause_start = Instant::now();
-                while paused.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                paused_accum += pause_start.elapsed();
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
             }
 
-            // If fragmented MP4 needs more `moof` fragments from the growing buffer, parse them
             if idx >= track.samples.len() {
                 if track.is_fragmented && !video_buf.is_finished() {
                     let added = video_buf
@@ -749,7 +964,7 @@ fn spawn_playback_workers(
                         }
                         continue;
                     }
-                    std::thread::sleep(Duration::from_millis(30));
+                    std::thread::sleep(Duration::from_millis(20));
                     continue;
                 } else {
                     break;
@@ -759,7 +974,6 @@ fn spawn_playback_workers(
             let sample = track.samples[idx].clone();
             let sample_end = sample.offset.saturating_add(sample.size);
 
-            // Wait until the bytes for this sample have arrived in the growing buffer
             if !video_buf.wait_for_range(sample_end, &stop, Duration::from_secs(10)) {
                 if video_buf.is_finished() {
                     break;
@@ -777,26 +991,18 @@ fn spawn_playback_workers(
             };
 
             if let Ok(Some(frame)) = decoder.decode(&au) {
-                if !first_frame_rendered {
-                    first_frame_rendered = true;
-                    clock_origin = Instant::now();
-                    paused_accum = Duration::ZERO;
-                    set_ui_status(&ui_weak, "");
-                }
+                decoded_count += 1;
 
-                let target_elapsed = Duration::from_millis(sample.pts_ms.saturating_sub(base_pts));
-                let actual_elapsed = clock_origin.elapsed().saturating_sub(paused_accum);
-                if target_elapsed > actual_elapsed {
-                    let wait = target_elapsed - actual_elapsed;
-                    if wait < Duration::from_secs(2) {
-                        std::thread::sleep(wait);
-                    } else {
-                        clock_origin = Instant::now();
-                        paused_accum = Duration::ZERO;
+                // Smart frame-drop catch-up: keep H.264 reference state intact above,
+                // but skip expensive YUV->RGBA conversion when already >50ms behind the audio clock.
+                if decoded_count > 1 && audio_clock_active.load(Ordering::Relaxed) {
+                    let audio_now = audio_clock_ms.load(Ordering::Relaxed);
+                    if sample.dts_ms + 50 < audio_now {
+                        continue;
                     }
                 }
 
-                let rgb_buf = i420_to_rgb8_buffer(
+                let rgba = i420_to_rgba8_buffer(
                     frame.width as usize,
                     frame.height as usize,
                     &frame.y,
@@ -804,7 +1010,8 @@ fn spawn_playback_workers(
                     &frame.v,
                 );
 
-                let ambient_update = if idx % 8 == 0 {
+                // Sample ambient color roughly once per second (every 24 frames) to keep GPU fill-rate minimal
+                let ambient = if decoded_count == 1 || decoded_count % 24 == 0 {
                     Some(sample_ambient_rgb(
                         frame.width as usize,
                         frame.height as usize,
@@ -816,34 +1023,20 @@ fn spawn_playback_workers(
                     None
                 };
 
-                let total_ms = (track.duration_secs * 1000.0).max(1.0);
-                let ui_c = ui_weak.clone();
-                let pip_c = pip_weak.clone();
-                let elapsed_secs = sample.pts_ms / 1000;
-                let progress = (sample.pts_ms as f64 / total_ms).clamp(0.0, 1.0) as f32;
+                let ready = ReadyFrame {
+                    rgba,
+                    dts_ms: sample.dts_ms,
+                    total_ms: (track.duration_secs * 1000.0).max(1.0),
+                    ambient,
+                };
 
-                let _ = slint::invoke_from_event_loop(move || {
-                    let img = Image::from_rgb8(rgb_buf);
-                    if let Some(app) = ui_c.upgrade() {
-                        app.set_video_frame(img.clone());
-                        app.set_playback_progress(progress);
-                        app.set_current_time_text(SharedString::from(format!(
-                            "{}:{:02}",
-                            elapsed_secs / 60,
-                            elapsed_secs % 60
-                        )));
-                        if let Some((r, g, b)) = ambient_update {
-                            app.set_ambient_color(slint::Color::from_rgb_u8(r, g, b));
-                        }
-                    }
-                    if let Some(pip) = pip_c.upgrade() {
-                        pip.set_video_frame(img);
-                    }
-                });
+                if frame_tx.send(ready).is_err() {
+                    break;
+                }
             }
         }
 
-        if !first_frame_rendered && !stop.load(Ordering::Relaxed) {
+        if decoded_count == 0 && !stop.load(Ordering::Relaxed) {
             set_ui_status(
                 &ui_weak,
                 "Video stream ended or uses an unsupported H.264 profile.",

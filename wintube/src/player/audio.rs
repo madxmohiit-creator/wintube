@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,19 +46,26 @@ impl AudioRing {
         }
     }
 
-    fn pop_f32(&self, out: &mut [f32], paused: bool, muted: bool) {
+    /// Pops up to `out.len()` samples and returns how many real decoded samples were popped.
+    fn pop_f32(&self, out: &mut [f32], paused: bool, muted: bool) -> usize {
         if paused {
             out.fill(0.0);
-            return;
+            return 0;
         }
+        let mut popped = 0usize;
         if let Ok(mut guard) = self.buf.lock() {
             for sample in out.iter_mut() {
-                let v = guard.pop_front().unwrap_or(0.0);
-                *sample = if muted { 0.0 } else { v };
+                if let Some(v) = guard.pop_front() {
+                    *sample = if muted { 0.0 } else { v };
+                    popped += 1;
+                } else {
+                    *sample = 0.0;
+                }
             }
         } else {
             out.fill(0.0);
         }
+        popped
     }
 }
 
@@ -104,22 +111,36 @@ fn adapt_pcm(
     }
 }
 
-/// Spawns a standalone pure-Rust streaming AAC/MP4 audio decoding + Windows WASAPI playback thread.
+/// Spawns a standalone pure-Rust streaming AAC/MP4 audio decoding + Windows WASAPI playback thread
+/// that also publishes a sample-accurate playback clock (`audio_clock_ms`) for tight A/V sync.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_audio_thread(
     media_buf: Arc<GrowingMediaBuffer>,
     start_secs: u64,
+    audio_clock_ms: Arc<AtomicU64>,
+    audio_clock_active: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let _ = run_audio_pipeline(media_buf, start_secs, paused, muted, stop);
+        let _ = run_audio_pipeline(
+            media_buf,
+            start_secs,
+            audio_clock_ms,
+            audio_clock_active,
+            paused,
+            muted,
+            stop,
+        );
     })
 }
 
 fn run_audio_pipeline(
     media_buf: Arc<GrowingMediaBuffer>,
     start_secs: u64,
+    audio_clock_ms: Arc<AtomicU64>,
+    audio_clock_active: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -175,17 +196,24 @@ fn run_audio_pipeline(
         .default_output_device()
         .ok_or_else(|| anyhow::anyhow!("No audio output device"))?;
 
-    // Match Windows WASAPI native output format/sample rate (e.g., 48000 Hz stereo) to prevent UnsupportedStreamConfig
+    // Match Windows WASAPI native output format/sample rate (e.g., 48000 Hz stereo)
     let default_cfg = device.default_output_config()?;
     let sample_format = default_cfg.sample_format();
     let dst_channels = default_cfg.channels() as usize;
     let dst_rate = default_cfg.sample_rate().0;
     let stream_cfg: cpal::StreamConfig = default_cfg.into();
 
-    let ring = Arc::new(AudioRing::new(dst_rate as usize * dst_channels * 2));
+    // 3-second PCM buffer prevents audio glitches during chunk fetches
+    let ring = Arc::new(AudioRing::new(dst_rate as usize * dst_channels * 3));
     let ring_reader = ring.clone();
     let paused_reader = paused.clone();
     let muted_reader = muted.clone();
+    let played_samples = Arc::new(AtomicU64::new(0));
+    let played_cb = played_samples.clone();
+    let clock_ms_cb = audio_clock_ms.clone();
+    let clock_active_cb = audio_clock_active.clone();
+    let base_ms = start_secs * 1000;
+    let samples_per_sec = (dst_rate as u64 * dst_channels as u64).max(1);
 
     let stream = match sample_format {
         SampleFormat::F32 => device.build_output_stream(
@@ -193,7 +221,13 @@ fn run_audio_pipeline(
             move |data: &mut [f32], _| {
                 let is_paused = paused_reader.load(Ordering::Relaxed);
                 let is_muted = muted_reader.load(Ordering::Relaxed);
-                ring_reader.pop_f32(data, is_paused, is_muted);
+                let popped = ring_reader.pop_f32(data, is_paused, is_muted);
+                if popped > 0 {
+                    let total = played_cb.fetch_add(popped as u64, Ordering::Relaxed) + popped as u64;
+                    let ms = base_ms + (total * 1000) / samples_per_sec;
+                    clock_ms_cb.store(ms, Ordering::Relaxed);
+                    clock_active_cb.store(true, Ordering::Relaxed);
+                }
             },
             |_| {},
             None,
@@ -204,9 +238,15 @@ fn run_audio_pipeline(
                 let is_paused = paused_reader.load(Ordering::Relaxed);
                 let is_muted = muted_reader.load(Ordering::Relaxed);
                 let mut tmp = vec![0.0f32; data.len()];
-                ring_reader.pop_f32(&mut tmp, is_paused, is_muted);
+                let popped = ring_reader.pop_f32(&mut tmp, is_paused, is_muted);
                 for (dst, src) in data.iter_mut().zip(tmp.iter()) {
                     *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                }
+                if popped > 0 {
+                    let total = played_cb.fetch_add(popped as u64, Ordering::Relaxed) + popped as u64;
+                    let ms = base_ms + (total * 1000) / samples_per_sec;
+                    clock_ms_cb.store(ms, Ordering::Relaxed);
+                    clock_active_cb.store(true, Ordering::Relaxed);
                 }
             },
             |_| {},
@@ -218,10 +258,16 @@ fn run_audio_pipeline(
                 let is_paused = paused_reader.load(Ordering::Relaxed);
                 let is_muted = muted_reader.load(Ordering::Relaxed);
                 let mut tmp = vec![0.0f32; data.len()];
-                ring_reader.pop_f32(&mut tmp, is_paused, is_muted);
+                let popped = ring_reader.pop_f32(&mut tmp, is_paused, is_muted);
                 for (dst, src) in data.iter_mut().zip(tmp.iter()) {
                     let norm = (src.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32;
                     *dst = norm as u16;
+                }
+                if popped > 0 {
+                    let total = played_cb.fetch_add(popped as u64, Ordering::Relaxed) + popped as u64;
+                    let ms = base_ms + (total * 1000) / samples_per_sec;
+                    clock_ms_cb.store(ms, Ordering::Relaxed);
+                    clock_active_cb.store(true, Ordering::Relaxed);
                 }
             },
             |_| {},
