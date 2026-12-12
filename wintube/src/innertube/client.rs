@@ -168,41 +168,34 @@ impl InnerTubeClient {
         None
     }
 
+    async fn fetch_images_parallel(&self, urls: Vec<String>) -> Vec<DecodedImage> {
+        let mut futs = Vec::with_capacity(urls.len());
+        for url in urls {
+            futs.push(async move { self.fetch_image(&url).await });
+        }
+        stream::iter(futs).buffered(8).collect().await
+    }
+
     /// Parallel concurrent thumbnail fetching & RGBA decoding for raw Rust performance.
     pub async fn fetch_thumbnails_parallel(&self, videos: &[VideoMetadata]) -> Vec<DecodedImage> {
-        stream::iter(videos.iter().map(|v| {
-            let url = v.thumbnail_url.clone();
-            async move { self.fetch_image(&url).await }
-        }))
-        .buffered(8)
-        .collect()
-        .await
+        let urls: Vec<String> = videos.iter().map(|v| v.thumbnail_url.clone()).collect();
+        self.fetch_images_parallel(urls).await
     }
 
     pub async fn fetch_comment_avatars_parallel(
         &self,
         comments: &[VideoComment],
     ) -> Vec<DecodedImage> {
-        stream::iter(comments.iter().map(|c| {
-            let url = c.avatar_url.clone();
-            async move { self.fetch_image(&url).await }
-        }))
-        .buffered(8)
-        .collect()
-        .await
+        let urls: Vec<String> = comments.iter().map(|c| c.avatar_url.clone()).collect();
+        self.fetch_images_parallel(urls).await
     }
 
     pub async fn fetch_channel_avatars_parallel(
         &self,
         channels: &[ChannelProfile],
     ) -> Vec<DecodedImage> {
-        stream::iter(channels.iter().map(|c| {
-            let url = c.avatar_url.clone();
-            async move { self.fetch_image(&url).await }
-        }))
-        .buffered(8)
-        .collect()
-        .await
+        let urls: Vec<String> = channels.iter().map(|c| c.avatar_url.clone()).collect();
+        self.fetch_images_parallel(urls).await
     }
 
     /// Fetches real likes, dislikes (via Return YouTube Dislike + YouTube watch payload)
