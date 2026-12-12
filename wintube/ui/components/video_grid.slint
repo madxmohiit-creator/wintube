@@ -189,11 +189,10 @@ export component DynamicVideoGrid inherits VerticalLayout {
 
         for col-idx in Math.max(1, root.columns): Rectangle {
             horizontal-stretch: 1;
-            property <int> idx: row-idx * Math.max(1, root.columns) + col-idx;
 
-            if idx < root.items.length: VideoTile {
+            if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {
                 width: 100%;
-                item: root.items[idx];
+                item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
                 play(id) => { root.play-video(id); }
                 queue-download(id) => { root.download-video(id); }
                 add-to-playlist(id) => { root.add-to-playlist(id); }

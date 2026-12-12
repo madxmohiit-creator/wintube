@@ -6,8 +6,10 @@ use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt};
 use reqwest::Client;
 use serde_json::{json, Value};
-use slint::{Image, SharedPixelBuffer};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::sync::RwLock;
+
+pub type DecodedImage = Option<SharedPixelBuffer<Rgba8Pixel>>;
 
 use super::hls::HlsMasterManifest;
 use super::models::{
@@ -146,10 +148,10 @@ impl InnerTubeClient {
             .await;
     }
 
-    /// Fetches & decodes a single remote image into a Slint Image in pure Rust.
-    pub async fn fetch_image(&self, url: &str) -> Image {
+    /// Fetches & decodes a single remote image into a thread-safe RGBA pixel buffer in pure Rust.
+    pub async fn fetch_image(&self, url: &str) -> DecodedImage {
         if url.is_empty() {
-            return Image::default();
+            return None;
         }
         let normalized = if url.starts_with("//") {
             format!("https:{url}")
@@ -160,15 +162,14 @@ impl InnerTubeClient {
             if let Ok(decoded) = image::load_from_memory(&bytes) {
                 let rgba = decoded.to_rgba8();
                 let (w, h) = rgba.dimensions();
-                let buffer = SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h);
-                return Image::from_rgba8(buffer);
+                return Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h));
             }
         }
-        Image::default()
+        None
     }
 
     /// Parallel concurrent thumbnail fetching & RGBA decoding for raw Rust performance.
-    pub async fn fetch_thumbnails_parallel(&self, videos: &[VideoMetadata]) -> Vec<Image> {
+    pub async fn fetch_thumbnails_parallel(&self, videos: &[VideoMetadata]) -> Vec<DecodedImage> {
         stream::iter(videos.iter().map(|v| {
             let url = v.thumbnail_url.clone();
             async move { self.fetch_image(&url).await }
@@ -178,7 +179,10 @@ impl InnerTubeClient {
         .await
     }
 
-    pub async fn fetch_comment_avatars_parallel(&self, comments: &[VideoComment]) -> Vec<Image> {
+    pub async fn fetch_comment_avatars_parallel(
+        &self,
+        comments: &[VideoComment],
+    ) -> Vec<DecodedImage> {
         stream::iter(comments.iter().map(|c| {
             let url = c.avatar_url.clone();
             async move { self.fetch_image(&url).await }
@@ -188,7 +192,10 @@ impl InnerTubeClient {
         .await
     }
 
-    pub async fn fetch_channel_avatars_parallel(&self, channels: &[ChannelProfile]) -> Vec<Image> {
+    pub async fn fetch_channel_avatars_parallel(
+        &self,
+        channels: &[ChannelProfile],
+    ) -> Vec<DecodedImage> {
         stream::iter(channels.iter().map(|c| {
             let url = c.avatar_url.clone();
             async move { self.fetch_image(&url).await }

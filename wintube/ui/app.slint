@@ -9,7 +9,7 @@ import { DownloadManagerView } from "components/download_manager.slint";
 import { PlaylistManagerView } from "components/playlist_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 export { PipWindow } from "components/pip_window.slint";
-export { Theme, AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData };
+export { Theme, AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData }
 
 export component AppWindow inherits Window {
     title: "WinTube";
@@ -142,16 +142,16 @@ export component AppWindow inherits Window {
             y: 16px;
             width: parent.width - 48px;
             height: parent.height - 16px;
-            viewport-height: content-column.preferred-height;
-            viewport-width: self.width;
+            content-height: content-column.preferred-height;
+            content-width: self.width;
 
             flicked => {
-                if (self.viewport-y < root.last-scroll-y - 10px && self.viewport-y < -36px) {
+                if (self.content-y < root.last-scroll-y - 10px && self.content-y < -36px) {
                     root.dock-folded = true;
-                } else if (self.viewport-y > root.last-scroll-y + 10px || self.viewport-y > -16px) {
+                } else if (self.content-y > root.last-scroll-y + 10px || self.content-y > -16px) {
                     root.dock-folded = false;
                 }
-                root.last-scroll-y = self.viewport-y;
+                root.last-scroll-y = self.content-y;
             }
 
             content-column := VerticalLayout {
@@ -434,7 +434,7 @@ export component AppWindow inherits Window {
                 }
                 root.active-tab = idx;
                 root.dock-folded = false;
-                main-scroll.viewport-y = 0px;
+                main-scroll.content-y = 0px;
                 root.last-scroll-y = 0px;
             }
             toggle-offline => {

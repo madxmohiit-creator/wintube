@@ -129,7 +129,7 @@ export component DownloadManagerView inherits VerticalLayout {
                 background: #ffffff1a;
 
                 Rectangle {
-                    width: parent.width * clamp(item.progress, 0.0, 1.0);
+                    width: parent.width * Math.clamp(item.progress, 0.0, 1.0);
                     height: 100%;
                     border-radius: 3px;
                     background: item.status == "completed" ? #10b981 : Theme.accent;

@@ -15,7 +15,7 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::config::theme::ThemeSettings;
 use crate::downloads::manager::DownloadManager;
-use crate::innertube::client::{format_compact_count, InnerTubeClient};
+use crate::innertube::client::{format_compact_count, DecodedImage, InnerTubeClient};
 use crate::innertube::models::{PlayerManifest, VideoComment, VideoMetadata};
 use crate::player::engine::{PlayerCommand, VideoEngine};
 use crate::storage::db::Database;
@@ -285,13 +285,13 @@ fn main() -> Result<()> {
                     }
 
                     let thumbs = client.fetch_thumbnails_parallel(&[cached_meta.clone()]).await;
-                    let thumb = thumbs.into_iter().next().unwrap_or_default();
-                    let card = to_video_card(&cached_meta, thumb, false);
+                    let thumb_buf = thumbs.into_iter().next().flatten();
 
                     let ui_refresh = ui_handle.clone();
                     let ui_engage = ui_handle.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(app) = ui_handle.upgrade() {
+                            let card = to_video_card(&cached_meta, buf_to_image(thumb_buf), false);
                             app.set_current_video(card);
                             app.set_selected_quality(SharedString::from(
                                 chosen_quality_label.as_str(),
@@ -333,7 +333,7 @@ fn main() -> Result<()> {
                             let avatars = client_engage
                                 .fetch_comment_avatars_parallel(&eng.comments)
                                 .await;
-                            let comment_pairs: Vec<(VideoComment, Image)> =
+                            let comment_pairs: Vec<(VideoComment, DecodedImage)> =
                                 eng.comments.into_iter().zip(avatars.into_iter()).collect();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(app) = ui_engage.upgrade() {
@@ -349,13 +349,13 @@ fn main() -> Result<()> {
                                     ));
                                     let model: Vec<CommentData> = comment_pairs
                                         .into_iter()
-                                        .map(|(c, img)| CommentData {
+                                        .map(|(c, buf)| CommentData {
                                             id: SharedString::from(c.id.as_str()),
                                             author: SharedString::from(c.author.as_str()),
                                             text: SharedString::from(c.text.as_str()),
                                             published: SharedString::from(c.published.as_str()),
                                             likes: SharedString::from(c.likes.as_str()),
-                                            avatar: img,
+                                            avatar: buf_to_image(buf),
                                         })
                                         .collect();
                                     app.set_current_comments(ModelRc::from(Rc::new(
@@ -383,14 +383,14 @@ fn main() -> Result<()> {
                             }
                         }
                         let rec_thumbs = client.fetch_thumbnails_parallel(&recs).await;
-                        let rec_pairs: Vec<(VideoMetadata, Image)> =
+                        let rec_pairs: Vec<(VideoMetadata, DecodedImage)> =
                             recs.into_iter().zip(rec_thumbs.into_iter()).collect();
                         let new_watched = db_clone.watch_history_count().unwrap_or(0) as i32;
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(app) = ui_refresh.upgrade() {
                                 let model: Vec<VideoCardData> = rec_pairs
                                     .into_iter()
-                                    .map(|(v, img)| to_video_card(&v, img, false))
+                                    .map(|(v, buf)| to_video_card(&v, buf_to_image(buf), false))
                                     .collect();
                                 app.set_home_videos(ModelRc::from(Rc::new(VecModel::from(model))));
                                 app.set_watched_count(new_watched);
@@ -441,10 +441,10 @@ fn main() -> Result<()> {
                             map.insert(v.id.clone(), v.clone());
                         }
                     }
-                    let avatar_img = client.fetch_image(&profile.avatar_url).await;
-                    let banner_img = client.fetch_image(&profile.banner_url).await;
+                    let avatar_buf = client.fetch_image(&profile.avatar_url).await;
+                    let banner_buf = client.fetch_image(&profile.banner_url).await;
                     let thumbs = client.fetch_thumbnails_parallel(&videos).await;
-                    let pairs: Vec<(VideoMetadata, Image)> =
+                    let pairs: Vec<(VideoMetadata, DecodedImage)> =
                         videos.into_iter().zip(thumbs.into_iter()).collect();
 
                     let _ = slint::invoke_from_event_loop(move || {
@@ -455,12 +455,12 @@ fn main() -> Result<()> {
                                 handle: SharedString::from(profile.handle.as_str()),
                                 subscribers: SharedString::from(profile.subscribers.as_str()),
                                 description: SharedString::from(profile.description.as_str()),
-                                avatar: avatar_img,
-                                banner: banner_img,
+                                avatar: buf_to_image(avatar_buf),
+                                banner: buf_to_image(banner_buf),
                             });
                             let model: Vec<VideoCardData> = pairs
                                 .into_iter()
-                                .map(|(v, img)| to_video_card(&v, img, false))
+                                .map(|(v, buf)| to_video_card(&v, buf_to_image(buf), false))
                                 .collect();
                             app.set_channel_videos(ModelRc::from(Rc::new(VecModel::from(model))));
                             app.set_channel_loading(false);
@@ -879,27 +879,27 @@ fn spawn_search(
         }
 
         let thumbs = client.fetch_thumbnails_parallel(&videos).await;
-        let video_pairs: Vec<(VideoMetadata, Image)> =
+        let video_pairs: Vec<(VideoMetadata, DecodedImage)> =
             videos.into_iter().zip(thumbs.into_iter()).collect();
         let avatars = client.fetch_channel_avatars_parallel(&channels).await;
-        let channel_pairs: Vec<(crate::innertube::models::ChannelProfile, Image)> =
+        let channel_pairs: Vec<(crate::innertube::models::ChannelProfile, DecodedImage)> =
             channels.into_iter().zip(avatars.into_iter()).collect();
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = ui_handle.upgrade() {
                 let v_model: Vec<VideoCardData> = video_pairs
                     .into_iter()
-                    .map(|(v, img)| to_video_card(&v, img, false))
+                    .map(|(v, buf)| to_video_card(&v, buf_to_image(buf), false))
                     .collect();
                 let c_model: Vec<ChannelCardData> = channel_pairs
                     .into_iter()
-                    .map(|(c, img)| ChannelCardData {
+                    .map(|(c, buf)| ChannelCardData {
                         id: SharedString::from(c.id.as_str()),
                         name: SharedString::from(c.name.as_str()),
                         handle: SharedString::from(c.handle.as_str()),
                         subscribers: SharedString::from(c.subscribers.as_str()),
                         description: SharedString::from(c.description.as_str()),
-                        avatar: img,
+                        avatar: buf_to_image(buf),
                     })
                     .collect();
                 app.set_search_results(ModelRc::from(Rc::new(VecModel::from(v_model))));
@@ -930,20 +930,24 @@ fn spawn_home_feed(
             }
         }
         let thumbs = client.fetch_thumbnails_parallel(&videos).await;
-        let pairs: Vec<(VideoMetadata, Image)> =
+        let pairs: Vec<(VideoMetadata, DecodedImage)> =
             videos.into_iter().zip(thumbs.into_iter()).collect();
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = ui_handle.upgrade() {
                 let model: Vec<VideoCardData> = pairs
                     .into_iter()
-                    .map(|(v, img)| to_video_card(&v, img, false))
+                    .map(|(v, buf)| to_video_card(&v, buf_to_image(buf), false))
                     .collect();
                 app.set_home_videos(ModelRc::from(Rc::new(VecModel::from(model))));
                 app.set_is_loading(false);
             }
         });
     });
+}
+
+fn buf_to_image(buf: DecodedImage) -> Image {
+    buf.map(Image::from_rgba8).unwrap_or_default()
 }
 
 fn apply_windows_glass(ui: &AppWindow, mode: &str) {

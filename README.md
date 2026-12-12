@@ -31,14 +31,13 @@ No C++ Skia, Qt, CMake, Python, OpenSSL, or FFmpeg installations are required.
 
 ### Build & Run
 ```bash
-cd wintube
 cargo build --release
 cargo run --release
 ```
 
 The optimized binary will be generated at:
 ```text
-wintube/target/release/wintube.exe
+target/release/wintube.exe
 ```
 
 ---
