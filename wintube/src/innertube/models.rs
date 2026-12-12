@@ -27,6 +27,7 @@ pub struct StreamFormat {
     pub url: Option<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AudioTrackOption {
     pub id: String,
@@ -36,6 +37,7 @@ pub struct AudioTrackOption {
     pub url: String,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct PlayerManifest {
     pub metadata: VideoMetadata,

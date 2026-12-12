@@ -85,45 +85,52 @@ export component PlaylistManagerView inherits VerticalLayout {
                 }
             }
 
-            HorizontalLayout {
-                spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 10px;
 
-                Rectangle {
-                    width: 104px;
-                    height: 34px;
-                    border-radius: 8px;
-                    background: Theme.accent-soft;
-                    border-width: 1px;
-                    border-color: Theme.accent;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-playlist(pl.id); }
+                    Rectangle {
+                        width: 104px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Theme.accent-soft;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.open-playlist(pl.id); }
+                        }
+                        Text {
+                            text: "Play Queue";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
-                    Text {
-                        text: "Play Queue";
-                        color: Theme.text-primary;
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
 
-                Rectangle {
-                    width: 72px;
-                    height: 34px;
-                    border-radius: 8px;
-                    background: #ffffff0e;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.delete-playlist(pl.id); }
-                    }
-                    Text {
-                        text: "Delete";
-                        color: Theme.text-secondary;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    Rectangle {
+                        width: 72px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: #ffffff0e;
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.delete-playlist(pl.id); }
+                        }
+                        Text {
+                            text: "Delete";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }

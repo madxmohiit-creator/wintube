@@ -335,13 +335,15 @@ export component VideoPlayerView inherits VerticalLayout {
                     // Opens Channel natively inside WinTube (zero external browser)
                     Rectangle {
                         height: 34px;
-                        min-width: 140px;
+                        width: Math.max(140px, ch-pill-row.preferred-width);
                         border-radius: 17px;
                         background: ch-pill.has-hover ? Theme.accent-soft : Theme.surface-glass;
                         border-width: 1px;
                         border-color: ch-pill.has-hover ? Theme.accent : Theme.border-hairline;
 
                         ch-pill := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => {
                                 if (root.current-video.channel != "") {
@@ -350,7 +352,8 @@ export component VideoPlayerView inherits VerticalLayout {
                             }
                         }
 
-                        HorizontalLayout {
+                        ch-pill-row := HorizontalLayout {
+                            height: 100%;
                             padding-left: 14px;
                             padding-right: 14px;
                             alignment: center;
@@ -386,26 +389,33 @@ export component VideoPlayerView inherits VerticalLayout {
 
                         HorizontalLayout {
                             Rectangle {
-                                min-width: 92px;
+                                width: Math.max(92px, like-row.preferred-width);
+                                height: 100%;
                                 background: root.user-vote == 1 ? Theme.accent-soft : (like-ta.has-hover ? #ffffff12 : transparent);
                                 like-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
                                     mouse-cursor: pointer;
                                     clicked => { root.toggle-like(); }
                                 }
-                                HorizontalLayout {
+                                like-row := HorizontalLayout {
+                                    height: 100%;
                                     padding-left: 12px;
                                     padding-right: 12px;
                                     spacing: 6px;
                                     alignment: center;
-                                    Path {
-                                        width: 14px;
-                                        height: 14px;
-                                        viewbox-width: 24;
-                                        viewbox-height: 24;
-                                        stroke: root.user-vote == 1 ? Theme.accent : Theme.text-primary;
-                                        stroke-width: 2px;
-                                        fill: transparent;
-                                        commands: "M7 10v12 M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 14px;
+                                            height: 14px;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            stroke: root.user-vote == 1 ? Theme.accent : Theme.text-primary;
+                                            stroke-width: 2px;
+                                            fill: transparent;
+                                            commands: "M7 10v12 M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z";
+                                        }
                                     }
                                     Text {
                                         text: root.like-count-text != "" ? root.like-count-text : "Like";
@@ -423,26 +433,33 @@ export component VideoPlayerView inherits VerticalLayout {
                             }
 
                             Rectangle {
-                                min-width: 86px;
+                                width: Math.max(88px, dislike-row.preferred-width);
+                                height: 100%;
                                 background: root.user-vote == -1 ? #ef444428 : (dislike-ta.has-hover ? #ffffff12 : transparent);
                                 dislike-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
                                     mouse-cursor: pointer;
                                     clicked => { root.toggle-dislike(); }
                                 }
-                                HorizontalLayout {
+                                dislike-row := HorizontalLayout {
+                                    height: 100%;
                                     padding-left: 12px;
                                     padding-right: 12px;
                                     spacing: 6px;
                                     alignment: center;
-                                    Path {
-                                        width: 14px;
-                                        height: 14px;
-                                        viewbox-width: 24;
-                                        viewbox-height: 24;
-                                        stroke: root.user-vote == -1 ? #f87171 : Theme.text-secondary;
-                                        stroke-width: 2px;
-                                        fill: transparent;
-                                        commands: "M17 14V2 M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 14px;
+                                            height: 14px;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            stroke: root.user-vote == -1 ? #f87171 : Theme.text-secondary;
+                                            stroke-width: 2px;
+                                            fill: transparent;
+                                            commands: "M17 14V2 M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z";
+                                        }
                                     }
                                     Text {
                                         text: root.dislike-count-text != "" ? root.dislike-count-text : "Dislike";
@@ -477,13 +494,13 @@ export component VideoPlayerView inherits VerticalLayout {
 
         Rectangle {
             horizontal-stretch: 1;
-            min-height: 128px;
+            height: Math.max(128px, streams-col.preferred-height);
             border-radius: Theme.radius-md;
             background: Theme.surface-glass;
             border-width: 1px;
             border-color: Theme.border-hairline;
 
-            VerticalLayout {
+            streams-col := VerticalLayout {
                 padding: 14px;
                 spacing: 8px;
 
@@ -571,12 +588,13 @@ export component VideoPlayerView inherits VerticalLayout {
 
     // Native In-App YouTube Comments Section
     Rectangle {
+        height: comments-col.preferred-height;
         border-radius: Theme.radius-md;
         background: Theme.surface-glass;
         border-width: 1px;
         border-color: Theme.border-hairline;
 
-        VerticalLayout {
+        comments-col := VerticalLayout {
             padding: 18px;
             spacing: 14px;
 
@@ -602,12 +620,13 @@ export component VideoPlayerView inherits VerticalLayout {
             }
 
             for comment in root.comments: Rectangle {
+                height: comment-row.preferred-height;
                 border-radius: Theme.radius-sm;
-                background: #ffffff06;
+                background: #ffffff08;
                 border-width: 1px;
-                border-color: #ffffff0e;
+                border-color: #ffffff10;
 
-                HorizontalLayout {
+                comment-row := HorizontalLayout {
                     padding: 12px;
                     spacing: 12px;
                     alignment: start;
@@ -636,8 +655,12 @@ export component VideoPlayerView inherits VerticalLayout {
                             alignment: start;
 
                             Rectangle {
+                                width: c-auth-txt.preferred-width;
+                                height: c-auth-txt.preferred-height;
                                 background: transparent;
                                 c-auth := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
                                     mouse-cursor: pointer;
                                     clicked => {
                                         if (comment.author != "") {
@@ -645,7 +668,7 @@ export component VideoPlayerView inherits VerticalLayout {
                                         }
                                     }
                                 }
-                                Text {
+                                c-auth-txt := Text {
                                     text: comment.author;
                                     color: c-auth.has-hover ? Theme.accent : Theme.text-primary;
                                     font-size: 12px;

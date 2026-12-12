@@ -62,62 +62,71 @@ export component DownloadManagerView inherits VerticalLayout {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 8px;
 
-                    if item.status == "completed": Rectangle {
-                        width: 108px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: Theme.accent;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.play-offline(item.video-id); }
+                        if item.status == "completed": Rectangle {
+                            width: 108px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: Theme.accent;
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.play-offline(item.video-id); }
+                            }
+                            Text {
+                                text: "Play Offline";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
-                        Text {
-                            text: "Play Offline";
-                            color: #ffffff;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
 
-                    if item.status != "completed": Rectangle {
-                        width: 82px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: #ffffff18;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.pause-resume(item.id); }
+                        if item.status != "completed": Rectangle {
+                            width: 82px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: #ffffff18;
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.pause-resume(item.id); }
+                            }
+                            Text {
+                                text: item.status == "paused" ? "Resume" : "Pause";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
-                        Text {
-                            text: item.status == "paused" ? "Resume" : "Pause";
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                    }
 
-                    Rectangle {
-                        width: 72px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: #ffffff0e;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.cancel-download(item.id); }
-                        }
-                        Text {
-                            text: "Remove";
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        Rectangle {
+                            width: 72px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: #ffffff0e;
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cancel-download(item.id); }
+                            }
+                            Text {
+                                text: "Remove";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }

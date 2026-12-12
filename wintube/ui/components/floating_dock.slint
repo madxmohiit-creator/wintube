@@ -7,6 +7,7 @@ component NavIcon inherits Rectangle {
 
     width: root.icon-size;
     height: root.icon-size;
+    background: transparent;
 
     // 0: Home
     if root.icon-id == 0: Path {
@@ -14,9 +15,9 @@ component NavIcon inherits Rectangle {
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: "M 3 10.5 L 12 3 L 21 10.5 L 21 20 C 21 20.6 20.6 21 20 21 L 15 21 L 15 14 L 9 14 L 9 21 L 4 21 C 3.4 21 3 20.6 3 20 Z";
+        commands: "M 3 11 L 12 3 L 21 11 L 21 20 L 15 20 L 15 14 L 9 14 L 9 20 L 3 20 Z";
         stroke: root.icon-color;
-        stroke-width: 1.9px;
+        stroke-width: 2px;
         fill: transparent;
     }
 
@@ -26,7 +27,7 @@ component NavIcon inherits Rectangle {
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: "M 11 4 A 7 7 0 1 0 11 18 A 7 7 0 1 0 11 4 Z M 16.2 16.2 L 21 21";
+        commands: "M 11 4 A 7 7 0 1 0 11 18 A 7 7 0 1 0 11 4 Z M 16.5 16.5 L 21 21";
         stroke: root.icon-color;
         stroke-width: 2px;
         fill: transparent;
@@ -40,7 +41,7 @@ component NavIcon inherits Rectangle {
         viewbox-height: 24;
         commands: "M 4 6 L 16 6 M 4 11 L 16 11 M 4 16 L 11 16 M 15 14 L 21 17.5 L 15 21 Z";
         stroke: root.icon-color;
-        stroke-width: 1.9px;
+        stroke-width: 2px;
         fill: transparent;
     }
 
@@ -52,19 +53,19 @@ component NavIcon inherits Rectangle {
         viewbox-height: 24;
         commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15.2 L 16.5 10.5 M 4 18 L 4 20 L 20 20 L 20 18";
         stroke: root.icon-color;
-        stroke-width: 1.9px;
+        stroke-width: 2px;
         fill: transparent;
     }
 
-    // 4: Settings (gear)
+    // 4: Settings (clean sliders icon)
     if root.icon-id == 4: Path {
         width: 100%;
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 Z M 19.4 15 L 21 13.5 L 21 10.5 L 19.4 9 L 18.6 7 L 19.5 5 L 17.3 2.8 L 15.3 3.7 L 13.5 3 L 12 1.5 L 10.5 3 L 8.7 3.7 L 6.7 2.8 L 4.5 5 L 5.4 7 L 4.6 9 L 3 10.5 L 3 13.5 L 4.6 15 L 5.4 17 L 4.5 19 L 6.7 21.2 L 8.7 20.3 L 10.5 21 L 12 22.5 L 13.5 21 L 15.3 20.3 L 17.3 21.2 L 19.5 19 L 18.6 17 Z";
+        commands: "M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 20 18 M 9 3.5 L 9 8.5 M 15 9.5 L 15 14.5 M 10 15.5 L 10 20.5";
         stroke: root.icon-color;
-        stroke-width: 1.7px;
+        stroke-width: 2px;
         fill: transparent;
     }
 
@@ -74,9 +75,9 @@ component NavIcon inherits Rectangle {
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: "M 3 3 L 21 21 M 8.5 16.5 C 10.4 14.9 13.6 14.9 15.5 16.5 M 5 12.5 C 7.2 10.5 9.8 9.6 12.5 9.8 M 16.2 10.5 C 17.3 11 18.2 11.7 19 12.5 M 12 19.5 L 12.01 19.5";
+        commands: "M 4 4 L 20 20 M 8.5 16.5 C 10.5 15 13.5 15 15.5 16.5 M 5 12.5 C 7.2 10.5 9.8 9.6 12.5 9.8 M 16.5 10.8 C 17.5 11.3 18.4 11.9 19 12.5";
         stroke: root.icon-color;
-        stroke-width: 1.9px;
+        stroke-width: 2px;
         fill: transparent;
     }
 }
@@ -85,12 +86,13 @@ component DockTab inherits Rectangle {
     in property <int> icon-id;
     in property <string> label;
     in property <bool> active;
+    in property <length> tab-width: 106px;
     callback clicked();
 
     height: 44px;
-    min-width: 104px;
+    width: Math.max(root.tab-width, tab-row.preferred-width);
     border-radius: 22px;
-    background: active ? Theme.accent-soft : (ta.has-hover ? #ffffff12 : transparent);
+    background: active ? Theme.accent-soft : (ta.has-hover ? #ffffff14 : transparent);
     border-width: active ? 1px : 0px;
     border-color: active ? Theme.accent : transparent;
 
@@ -98,20 +100,27 @@ component DockTab inherits Rectangle {
     animate border-color { duration: 180ms; easing: ease-out; }
 
     ta := TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
-    HorizontalLayout {
+    tab-row := HorizontalLayout {
+        width: 100%;
+        height: 100%;
         padding-left: 14px;
         padding-right: 14px;
         spacing: 7px;
         alignment: center;
 
-        NavIcon {
-            icon-id: root.icon-id;
-            icon-size: 16px;
-            icon-color: root.active ? Theme.accent : Theme.text-secondary;
+        VerticalLayout {
+            alignment: center;
+            NavIcon {
+                icon-id: root.icon-id;
+                icon-size: 16px;
+                icon-color: root.active ? Theme.accent : Theme.text-secondary;
+            }
         }
 
         Text {
@@ -137,21 +146,19 @@ export component FloatingDock inherits Rectangle {
 
     property <int> folded-icon-id: (root.offline-mode && root.active-tab == 0) ? 5 : root.active-tab;
 
-    width: root.folded ? 58px : 736px;
-    height: root.folded ? 58px : 60px;
-    border-radius: root.folded ? 29px : Theme.radius-dock;
+    width: root.folded ? 58px : 768px;
+    height: 58px;
+    border-radius: 29px;
     background: Theme.dock-glass;
     border-width: 1px;
     border-color: root.folded ? ((root.offline-mode && root.active-tab == 0) ? #f59e0b88 : Theme.accent) : Theme.border-strong;
     clip: true;
-    drop-shadow-blur: 28px;
+    drop-shadow-blur: 24px;
     drop-shadow-color: #00000095;
-    drop-shadow-offset-y: 12px;
+    drop-shadow-offset-y: 10px;
 
-    animate width { duration: 280ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate height { duration: 280ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate border-radius { duration: 280ms; easing: ease-out; }
-    animate border-color { duration: 220ms; easing: ease-out; }
+    animate width { duration: 240ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate border-color { duration: 200ms; easing: ease-out; }
 
     if root.folded: Rectangle {
         width: 100%;
@@ -160,6 +167,8 @@ export component FloatingDock inherits Rectangle {
         animate background { duration: 150ms; }
 
         fold-ta := TouchArea {
+            width: 100%;
+            height: 100%;
             mouse-cursor: pointer;
             clicked => {
                 root.folded = false;
@@ -177,69 +186,89 @@ export component FloatingDock inherits Rectangle {
     }
 
     if !root.folded: HorizontalLayout {
-        padding: 8px;
+        width: 100%;
+        height: 100%;
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 7px;
+        padding-bottom: 7px;
         spacing: 6px;
         alignment: center;
 
         DockTab {
             icon-id: 0;
+            tab-width: 96px;
             label: "Home";
             active: root.active-tab == 0 && !root.offline-mode;
             clicked => { root.tab-selected(0); }
         }
         DockTab {
             icon-id: 1;
+            tab-width: 102px;
             label: "Search";
             active: root.active-tab == 1;
             clicked => { root.tab-selected(1); }
         }
         DockTab {
             icon-id: 2;
+            tab-width: 112px;
             label: "Playlists";
             active: root.active-tab == 2;
             clicked => { root.tab-selected(2); }
         }
         DockTab {
             icon-id: 3;
+            tab-width: 132px;
             label: root.active-downloads > 0 ? "Downloads (" + root.active-downloads + ")" : "Downloads";
             active: root.active-tab == 3;
             clicked => { root.tab-selected(3); }
         }
         DockTab {
             icon-id: 4;
+            tab-width: 108px;
             label: "Settings";
             active: root.active-tab == 4;
             clicked => { root.tab-selected(4); }
         }
 
-        Rectangle {
-            width: 1px;
-            height: 24px;
-            background: Theme.border-hairline;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 1px;
+                height: 24px;
+                background: Theme.border-hairline;
+            }
         }
 
         Rectangle {
             height: 44px;
-            width: 104px;
+            width: 106px;
             border-radius: 22px;
-            background: root.offline-mode ? #f59e0b2b : (off-ta.has-hover ? #ffffff12 : transparent);
+            background: root.offline-mode ? #f59e0b2b : (off-ta.has-hover ? #ffffff14 : transparent);
             border-width: root.offline-mode ? 1px : 0px;
             border-color: #f59e0b;
             animate background { duration: 160ms; }
 
             off-ta := TouchArea {
+                width: 100%;
+                height: 100%;
                 mouse-cursor: pointer;
                 clicked => { root.toggle-offline(); }
             }
 
             HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 alignment: center;
                 spacing: 6px;
 
-                NavIcon {
-                    icon-id: 5;
-                    icon-size: 15px;
-                    icon-color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
+                VerticalLayout {
+                    alignment: center;
+                    NavIcon {
+                        icon-id: 5;
+                        icon-size: 15px;
+                        icon-color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
+                    }
                 }
 
                 Text {

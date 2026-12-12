@@ -8,7 +8,8 @@ component VideoTile inherits Rectangle {
     callback add-to-playlist(string);
     callback open-channel(string);
 
-    min-width: 260px;
+    min-width: 240px;
+    height: 274px;
     horizontal-stretch: 1;
     border-radius: Theme.radius-md;
     background: card-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
@@ -20,15 +21,19 @@ component VideoTile inherits Rectangle {
     animate border-color { duration: 150ms; easing: ease-out; }
 
     card-ta := TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: pointer;
         clicked => { root.play(root.item.id); }
     }
 
     VerticalLayout {
+        width: 100%;
+        height: 100%;
         spacing: 0px;
 
         Rectangle {
-            height: Math.max(150px, root.width * 0.5625);
+            height: 170px;
             background: #0d1018;
             clip: true;
 
@@ -45,7 +50,7 @@ component VideoTile inherits Rectangle {
                 width: 54px;
                 height: 22px;
                 border-radius: 6px;
-                background: #000000cc;
+                background: #000000d8;
 
                 Text {
                     text: root.item.duration;
@@ -60,26 +65,33 @@ component VideoTile inherits Rectangle {
 
         VerticalLayout {
             padding: 12px;
-            spacing: 6px;
+            spacing: 8px;
+            vertical-stretch: 1;
+            alignment: space-between;
 
             Text {
+                height: 38px;
                 text: root.item.title;
                 color: Theme.text-primary;
-                font-size: 14px;
+                font-size: 13px;
                 font-weight: 600;
+                wrap: word-wrap;
                 overflow: elide;
             }
 
             HorizontalLayout {
+                height: 26px;
                 alignment: space-between;
                 spacing: 8px;
 
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 22px;
+                    height: 24px;
                     background: transparent;
 
                     ch-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
                         mouse-cursor: pointer;
                         clicked => {
                             if (root.item.channel != "") {
@@ -106,8 +118,10 @@ component VideoTile inherits Rectangle {
                         width: 26px;
                         height: 24px;
                         border-radius: 6px;
-                        background: pl-btn.has-hover ? #ffffff22 : #ffffff0e;
+                        background: pl-btn.has-hover ? #ffffff26 : #ffffff12;
                         pl-btn := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.add-to-playlist(root.item.id); }
                         }
@@ -124,8 +138,10 @@ component VideoTile inherits Rectangle {
                         width: 26px;
                         height: 24px;
                         border-radius: 6px;
-                        background: dl-btn.has-hover ? Theme.accent : #ffffff0e;
+                        background: dl-btn.has-hover ? Theme.accent : #ffffff12;
                         dl-btn := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.queue-download(root.item.id); }
                         }
@@ -153,6 +169,7 @@ export component DynamicVideoGrid inherits VerticalLayout {
     callback download-video(string);
     callback add-to-playlist(string);
     callback open-channel(string);
+    callback refresh-requested();
 
     spacing: 16px;
 
@@ -160,6 +177,8 @@ export component DynamicVideoGrid inherits VerticalLayout {
         height: 160px;
         border-radius: Theme.radius-md;
         background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
         Text {
             text: "Loading videos from YouTube...";
             color: Theme.text-secondary;
@@ -175,23 +194,61 @@ export component DynamicVideoGrid inherits VerticalLayout {
         background: Theme.surface-glass;
         border-width: 1px;
         border-color: Theme.border-hairline;
-        Text {
-            text: root.empty-message;
-            color: Theme.text-secondary;
-            font-size: 14px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+
+            Text {
+                text: root.empty-message;
+                color: Theme.text-secondary;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 120px;
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: retry-ta.has-hover ? Theme.accent : Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+
+                    retry-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.refresh-requested(); }
+                    }
+
+                    Text {
+                        text: "Retry Feed";
+                        color: #ffffff;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 
     for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
+        height: 274px;
         spacing: 16px;
 
         for col-idx in Math.max(1, root.columns): Rectangle {
             horizontal-stretch: 1;
+            height: 274px;
+            background: transparent;
 
             if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {
                 width: 100%;
+                height: 274px;
                 item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
                 play(id) => { root.play-video(id); }
                 queue-download(id) => { root.download-video(id); }

@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 
 /// A single video sample located inside an MP4 container.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct VideoSample {
     pub offset: usize,
@@ -11,6 +12,7 @@ pub struct VideoSample {
 }
 
 /// Pure-Rust ISO-BMFF (MP4) H.264/AVC video track demuxer written from scratch.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Mp4VideoTrack {
     pub timescale: u32,

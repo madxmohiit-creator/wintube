@@ -44,13 +44,14 @@ export component ChannelView inherits VerticalLayout {
 
     // Native In-App Channel Header Card (Banner + Avatar + Subscribers + Bio)
     Rectangle {
+        height: channel-card-col.preferred-height;
         border-radius: Theme.radius-lg;
         background: Theme.surface-glass;
         border-width: 1px;
         border-color: Theme.border-hairline;
         clip: true;
 
-        VerticalLayout {
+        channel-card-col := VerticalLayout {
             spacing: 0px;
 
             // Banner image

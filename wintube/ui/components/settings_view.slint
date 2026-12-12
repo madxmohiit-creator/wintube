@@ -26,11 +26,14 @@ component PresetSwatch inherits Rectangle {
         spacing: 14px;
         alignment: start;
 
-        Rectangle {
-            width: 34px;
-            height: 34px;
-            border-radius: 17px;
-            background: root.swatch-color;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: root.swatch-color;
+            }
         }
 
         VerticalLayout {
@@ -90,12 +93,13 @@ export component SettingsView inherits VerticalLayout {
 
     // Playback & Ambient Mode
     Rectangle {
+        height: ambient-row.preferred-height;
         border-radius: Theme.radius-md;
         background: Theme.surface-glass;
         border-width: 1px;
         border-color: Theme.border-hairline;
 
-        HorizontalLayout {
+        ambient-row := HorizontalLayout {
             padding: 18px;
             alignment: space-between;
 
@@ -114,25 +118,30 @@ export component SettingsView inherits VerticalLayout {
                 }
             }
 
-            Rectangle {
-                width: 96px;
-                height: 36px;
-                border-radius: 18px;
-                background: root.ambient-mode ? Theme.accent : #ffffff18;
-                animate background { duration: 180ms; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 96px;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: root.ambient-mode ? Theme.accent : #ffffff18;
+                    animate background { duration: 180ms; }
 
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggle-ambient-mode(); }
-                }
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-ambient-mode(); }
+                    }
 
-                Text {
-                    text: root.ambient-mode ? "On" : "Off";
-                    color: #ffffff;
-                    font-size: 13px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                    Text {
+                        text: root.ambient-mode ? "On" : "Off";
+                        color: #ffffff;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
@@ -140,12 +149,13 @@ export component SettingsView inherits VerticalLayout {
 
     // Recommendation Algorithm & Cache Controls
     Rectangle {
+        height: algo-col.preferred-height;
         border-radius: Theme.radius-md;
         background: Theme.surface-glass;
         border-width: 1px;
         border-color: Theme.border-hairline;
 
-        VerticalLayout {
+        algo-col := VerticalLayout {
             padding: 18px;
             spacing: 14px;
 

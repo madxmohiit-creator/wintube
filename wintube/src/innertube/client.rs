@@ -19,6 +19,7 @@ use super::models::{
 use crate::storage::db::WatchHistoryEntry;
 
 const YOUTUBE_ORIGIN: &str = "https://www.youtube.com";
+const YT_CONSENT_COOKIE: &str = "SOCS=CAI";
 const DESKTOP_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 const IOS_UA: &str =
@@ -103,6 +104,7 @@ impl InnerTubeClient {
             .get(YOUTUBE_ORIGIN)
             .header("User-Agent", DESKTOP_UA)
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", YT_CONSENT_COOKIE)
             .send()
             .await?
             .error_for_status()?
@@ -427,18 +429,23 @@ impl InnerTubeClient {
 
     /// Queries YouTube public web /youtubei/v1/browse directly (FEwhat_to_watch -> FEtrending -> search).
     pub async fn browse_home(&self) -> Result<Vec<VideoMetadata>> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+
         if let Ok(sess) = self.ensure_session().await {
             for browse_id in ["FEwhat_to_watch", "FEtrending"] {
+                let mut client_ctx = json!({
+                    "clientName": "WEB",
+                    "clientVersion": sess.client_version,
+                    "hl": "en",
+                    "gl": "US",
+                    "platform": "DESKTOP"
+                });
+                if !sess.visitor_data.is_empty() {
+                    client_ctx["visitorData"] = Value::String(sess.visitor_data.clone());
+                }
                 let payload = json!({
-                    "context": {
-                        "client": {
-                            "clientName": "WEB",
-                            "clientVersion": sess.client_version,
-                            "hl": "en",
-                            "gl": "US",
-                            "platform": "DESKTOP"
-                        }
-                    },
+                    "context": { "client": client_ctx },
                     "browseId": browse_id
                 });
 
@@ -452,16 +459,15 @@ impl InnerTubeClient {
                     .header("X-YouTube-Client-Name", "1")
                     .header("X-YouTube-Client-Version", &sess.client_version)
                     .header("Origin", YOUTUBE_ORIGIN)
+                    .header("Cookie", YT_CONSENT_COOKIE)
                     .json(&payload)
                     .send()
                     .await
                 {
                     if resp.status().is_success() {
                         if let Ok(json_val) = resp.json::<Value>().await {
-                            let mut out = Vec::new();
-                            let mut seen = HashSet::new();
                             collect_video_renderers(&json_val, &mut out, &mut seen, 30);
-                            if !out.is_empty() {
+                            if out.len() >= 12 {
                                 return Ok(out);
                             }
                         }
@@ -470,7 +476,20 @@ impl InnerTubeClient {
             }
         }
 
-        self.search("4k nature technology music documentary").await
+        if out.len() < 8 {
+            if let Ok(fallback) = self.search("4k nature technology music documentary").await {
+                for v in fallback {
+                    if seen.insert(v.id.clone()) {
+                        out.push(v);
+                        if out.len() >= 30 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(out)
     }
 
     /// Queries YouTube's official /youtubei/v1/next related-video recommendation graph
@@ -659,7 +678,7 @@ impl InnerTubeClient {
         let mut seen_channels = HashSet::new();
 
         for sp in sp_candidates {
-            let mut root_json: Option<Value> = None;
+            let mut got_results = false;
 
             if let Ok(sess) = self.ensure_session().await {
                 let mut payload = json!({
@@ -688,19 +707,36 @@ impl InnerTubeClient {
                     .header("X-YouTube-Client-Name", "1")
                     .header("X-YouTube-Client-Version", &sess.client_version)
                     .header("Origin", YOUTUBE_ORIGIN)
+                    .header("Cookie", YT_CONSENT_COOKIE)
                     .json(&payload)
                     .send()
                     .await
                 {
                     if resp.status().is_success() {
-                        if let Ok(json_val) = resp.json::<Value>().await {
-                            root_json = Some(json_val);
+                        if let Ok(data) = resp.json::<Value>().await {
+                            match filter {
+                                "channels" => {
+                                    collect_channel_renderers(&data, &mut channels, &mut seen_channels, 24);
+                                    got_results = !channels.is_empty();
+                                }
+                                "shorts" => {
+                                    collect_short_renderers(&data, &mut videos, &mut seen_videos, 30);
+                                    if videos.is_empty() {
+                                        collect_video_renderers(&data, &mut videos, &mut seen_videos, 24);
+                                    }
+                                    got_results = !videos.is_empty();
+                                }
+                                _ => {
+                                    collect_video_renderers(&data, &mut videos, &mut seen_videos, 30);
+                                    got_results = videos.len() >= 8;
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if root_json.is_none() {
+            if !got_results {
                 let encoded = url_encode_query(query);
                 let url = match sp {
                     Some(params) => format!(
@@ -714,42 +750,40 @@ impl InnerTubeClient {
                     .get(url)
                     .header("User-Agent", DESKTOP_UA)
                     .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Cookie", YT_CONSENT_COOKIE)
                     .send()
                     .await
                 {
                     if resp.status().is_success() {
                         if let Ok(html) = resp.text().await {
-                            root_json = extract_embedded_json(&html, "var ytInitialData")
-                                .or_else(|| extract_embedded_json(&html, "ytInitialData"));
+                            if let Some(data) = extract_embedded_json(&html, "var ytInitialData")
+                                .or_else(|| extract_embedded_json(&html, "ytInitialData"))
+                            {
+                                match filter {
+                                    "channels" => {
+                                        collect_channel_renderers(&data, &mut channels, &mut seen_channels, 24);
+                                        got_results = !channels.is_empty();
+                                    }
+                                    "shorts" => {
+                                        collect_short_renderers(&data, &mut videos, &mut seen_videos, 30);
+                                        if videos.is_empty() {
+                                            collect_video_renderers(&data, &mut videos, &mut seen_videos, 24);
+                                        }
+                                        got_results = !videos.is_empty();
+                                    }
+                                    _ => {
+                                        collect_video_renderers(&data, &mut videos, &mut seen_videos, 30);
+                                        got_results = videos.len() >= 8;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            if let Some(data) = root_json {
-                match filter {
-                    "channels" => {
-                        collect_channel_renderers(&data, &mut channels, &mut seen_channels, 24);
-                        if !channels.is_empty() {
-                            break;
-                        }
-                    }
-                    "shorts" => {
-                        collect_short_renderers(&data, &mut videos, &mut seen_videos, 30);
-                        if videos.is_empty() {
-                            collect_video_renderers(&data, &mut videos, &mut seen_videos, 24);
-                        }
-                        if !videos.is_empty() {
-                            break;
-                        }
-                    }
-                    _ => {
-                        collect_video_renderers(&data, &mut videos, &mut seen_videos, 30);
-                        if videos.len() >= 8 {
-                            break;
-                        }
-                    }
-                }
+            if got_results {
+                break;
             }
         }
 

@@ -82,6 +82,9 @@ fn main() -> Result<()> {
         let cache_c = video_cache.clone();
         let ui_c = ui_weak.clone();
         ui.on_refresh_home(move || {
+            if let Some(app) = ui_c.upgrade() {
+                app.set_is_loading(true);
+            }
             spawn_home_feed(
                 rt_c.clone(),
                 db_c.clone(),
@@ -878,6 +881,33 @@ fn spawn_search(
             }
         }
 
+        // Push metadata immediately so cards render without waiting for all image downloads
+        let initial_videos = videos.clone();
+        let initial_channels = channels.clone();
+        let ui_immediate = ui_handle.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = ui_immediate.upgrade() {
+                let v_model: Vec<VideoCardData> = initial_videos
+                    .iter()
+                    .map(|v| to_video_card(v, Image::default(), false))
+                    .collect();
+                let c_model: Vec<ChannelCardData> = initial_channels
+                    .iter()
+                    .map(|c| ChannelCardData {
+                        id: SharedString::from(c.id.as_str()),
+                        name: SharedString::from(c.name.as_str()),
+                        handle: SharedString::from(c.handle.as_str()),
+                        subscribers: SharedString::from(c.subscribers.as_str()),
+                        description: SharedString::from(c.description.as_str()),
+                        avatar: Image::default(),
+                    })
+                    .collect();
+                app.set_search_results(ModelRc::from(Rc::new(VecModel::from(v_model))));
+                app.set_search_channels(ModelRc::from(Rc::new(VecModel::from(c_model))));
+                app.set_is_loading(false);
+            }
+        });
+
         let thumbs = client.fetch_thumbnails_parallel(&videos).await;
         let video_pairs: Vec<(VideoMetadata, DecodedImage)> =
             videos.into_iter().zip(thumbs.into_iter()).collect();
@@ -929,6 +959,21 @@ fn spawn_home_feed(
                 map.insert(v.id.clone(), v.clone());
             }
         }
+
+        // Push cards immediately so the YouTube feed appears right away while thumbnails decode
+        let initial_videos = videos.clone();
+        let ui_immediate = ui_handle.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = ui_immediate.upgrade() {
+                let model: Vec<VideoCardData> = initial_videos
+                    .iter()
+                    .map(|v| to_video_card(v, Image::default(), false))
+                    .collect();
+                app.set_home_videos(ModelRc::from(Rc::new(VecModel::from(model))));
+                app.set_is_loading(false);
+            }
+        });
+
         let thumbs = client.fetch_thumbnails_parallel(&videos).await;
         let pairs: Vec<(VideoMetadata, DecodedImage)> =
             videos.into_iter().zip(thumbs.into_iter()).collect();
@@ -954,11 +999,20 @@ fn apply_windows_glass(ui: &AppWindow, mode: &str) {
     #[cfg(target_os = "windows")]
     {
         let handle = ui.window().window_handle();
-        let _ = match mode {
-            "acrylic" => window_vibrancy::apply_acrylic(&handle, Some((14, 18, 26, 175))),
-            "mica" => window_vibrancy::apply_mica(&handle, Some(true)),
-            _ => Ok(()),
-        };
+        match mode {
+            "acrylic" => {
+                let _ = window_vibrancy::clear_mica(&handle);
+                let _ = window_vibrancy::apply_acrylic(&handle, Some((14, 18, 26, 220)));
+            }
+            "mica" => {
+                let _ = window_vibrancy::clear_acrylic(&handle);
+                let _ = window_vibrancy::apply_mica(&handle, Some(true));
+            }
+            _ => {
+                let _ = window_vibrancy::clear_mica(&handle);
+                let _ = window_vibrancy::clear_acrylic(&handle);
+            }
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {

@@ -4,6 +4,8 @@
 //! - Multi-language audio tracks (#EXT-X-MEDIA:TYPE=AUDIO) with smart Original-first ranking
 //!   to defeat YouTube's regional auto-dubbing.
 
+#![allow(dead_code)]
+
 #[derive(Debug, Clone)]
 pub struct HlsAudioTrack {
     pub group_id: String,

@@ -19,7 +19,7 @@ impl Default for ThemeSettings {
     fn default() -> Self {
         Self {
             preset_index: 0,
-            vibrancy_mode: "mica".to_string(),
+            vibrancy_mode: "solid".to_string(),
             ambient_mode: true,
         }
     }
