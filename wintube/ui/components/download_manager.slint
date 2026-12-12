@@ -56,8 +56,8 @@ export component DownloadManagerView inherits VerticalLayout {
                         overflow: elide;
                     }
                     Text {
-                        text: item.channel + " · " + item.quality + " " + item.format + " · " + item.size-text + " · " + item.status;
-                        color: Theme.text-secondary;
+                        text: item.channel + " · " + item.quality + " " + item.format + " · " + item.size-text + " · " + item.status + (item.speed-text != "" ? " (" + item.speed-text + ")" : "");
+                        color: item.status == "failed" ? #f87171 : Theme.text-secondary;
                         font-size: 12px;
                     }
                 }

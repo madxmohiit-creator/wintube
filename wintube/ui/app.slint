@@ -30,9 +30,11 @@ export component AppWindow inherits Window {
     in-out property <color> ambient-color: #e11d48;
     in-out property <string> search-query: "";
     in-out property <int> search-filter: 0; // 0 = Most Relevant, 1 = Latest First, 2 = Channels, 3 = Shorts
+    in-out property <int> active-topic: 0; // 0 = For You, 1 = Music, 2 = Gaming, 3 = Technology, 4 = 4K Cinema, 5 = Podcasts
     in-out property <int> active-downloads: 0;
     in-out property <int> watched-count: 0;
     in-out property <string> settings-status: "";
+    in-out property <string> player-status: "";
 
     in property <[VideoCardData]> home-videos;
     in property <[VideoCardData]> search-results;
@@ -63,9 +65,11 @@ export component AppWindow inherits Window {
     in property <[CommentData]> current-comments;
 
     callback refresh-home();
+    callback select-topic(int);
     callback search-requested(string);
     callback search-filter-changed(int);
     callback play-video(string);
+    callback close-player();
     callback open-channel(string);
     callback toggle-play-pause();
     callback toggle-mute();
@@ -124,13 +128,13 @@ export component AppWindow inherits Window {
                     root.open-pip();
                     return accept;
                 }
-                if event.text == "1" { root.player-open = false; root.channel-open = false; root.offline-mode = false; root.active-tab = 0; root.dock-folded = false; return accept; }
-                if event.text == "2" { root.player-open = false; root.channel-open = false; root.active-tab = 1; root.dock-folded = false; return accept; }
-                if event.text == "3" { root.player-open = false; root.channel-open = false; root.active-tab = 2; root.dock-folded = false; return accept; }
-                if event.text == "4" { root.player-open = false; root.channel-open = false; root.active-tab = 3; root.dock-folded = false; return accept; }
-                if event.text == "5" { root.player-open = false; root.channel-open = false; root.active-tab = 4; root.dock-folded = false; return accept; }
+                if event.text == "1" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.offline-mode = false; root.active-tab = 0; root.dock-folded = false; return accept; }
+                if event.text == "2" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 1; root.dock-folded = false; return accept; }
+                if event.text == "3" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 2; root.dock-folded = false; return accept; }
+                if event.text == "4" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 3; root.dock-folded = false; return accept; }
+                if event.text == "5" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 4; root.dock-folded = false; return accept; }
                 if event.text == Key.Escape {
-                    if (root.player-open) { root.player-open = false; return accept; }
+                    if (root.player-open) { root.close-player(); return accept; }
                     if (root.channel-open) { root.channel-open = false; return accept; }
                 }
                 reject
@@ -176,6 +180,7 @@ export component AppWindow inherits Window {
                         formats: root.current-formats;
                         selected-audio-label: root.selected-audio-label;
                         audio-tracks: root.current-audio-tracks;
+                        player-status: root.player-status;
                         like-count-text: root.like-count-text;
                         dislike-count-text: root.dislike-count-text;
                         like-ratio: root.like-ratio;
@@ -194,10 +199,10 @@ export component AppWindow inherits Window {
                         select-quality(itag) => { root.select-quality(itag); }
                         select-audio-track(idx) => { root.select-audio-track(idx); }
                         open-pip => { root.open-pip(); }
-                        close-player => { root.player-open = false; }
+                        close-player => { root.close-player(); }
                         download-current => { root.start-download(root.current-video.id); }
                         open-channel(ch) => {
-                            root.player-open = false;
+                            root.close-player();
                             root.open-channel(ch);
                         }
                     }
@@ -214,65 +219,140 @@ export component AppWindow inherits Window {
                     }
 
                     if !root.player-open && !root.channel-open && root.active-tab == 0: VerticalLayout {
-                        spacing: 16px;
+                        spacing: 14px;
                         alignment: start;
 
+                        // Upper Category Bar (For You, Music, Gaming, Technology, 4K Cinema, Podcasts) + Refresh
                         HorizontalLayout {
-                            height: 42px;
+                            height: 36px;
                             alignment: space-between;
+                            spacing: 12px;
 
-                            HorizontalLayout {
-                                spacing: 10px;
+                            if !root.offline-mode: HorizontalLayout {
+                                spacing: 8px;
                                 alignment: start;
 
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 12px;
-                                        height: 12px;
-                                        border-radius: 6px;
-                                        background: Theme.accent;
+                                for topic-label[t-idx] in ["For You", "Music", "Gaming", "Technology", "4K Cinema", "Podcasts"]: Rectangle {
+                                    height: 34px;
+                                    width: Math.max(82px, topic-row.preferred-width);
+                                    border-radius: 10px;
+                                    background: root.active-topic == t-idx ? Theme.accent : (topic-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
+                                    border-width: 1px;
+                                    border-color: root.active-topic == t-idx ? Theme.accent : Theme.border-hairline;
+
+                                    animate background { duration: 150ms; easing: ease-out; }
+
+                                    topic-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.active-topic = t-idx;
+                                            root.select-topic(t-idx);
+                                        }
+                                    }
+
+                                    topic-row := HorizontalLayout {
+                                        width: 100%;
+                                        height: 100%;
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: topic-label;
+                                            color: root.active-topic == t-idx ? #ffffff : Theme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: root.active-topic == t-idx ? 700 : 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.offline-mode: Text {
+                                text: "WinTube · Offline Library";
+                                color: #fbbf24;
+                                font-size: 15px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 92px;
+                                    height: 34px;
+                                    border-radius: 10px;
+                                    background: ref-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    ref-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.refresh-home(); }
+                                    }
+
+                                    Text {
+                                        text: "Refresh";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Direct Search Bar right below the category strip
+                        HorizontalLayout {
+                            height: 40px;
+                            spacing: 10px;
+
+                            LineEdit {
+                                placeholder-text: "Search YouTube videos, channels, or Shorts...";
+                                text <=> root.search-query;
+                                horizontal-stretch: 1;
+                                accepted(q) => {
+                                    if (q != "") {
+                                        root.active-tab = 1;
+                                        root.search-requested(q);
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 104px;
+                                height: 40px;
+                                border-radius: Theme.radius-sm;
+                                background: home-search-ta.has-hover ? Theme.accent : Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+
+                                home-search-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.search-query != "") {
+                                            root.active-tab = 1;
+                                            root.search-requested(root.search-query);
+                                        } else {
+                                            root.active-tab = 1;
+                                        }
                                     }
                                 }
 
                                 Text {
-                                    text: root.offline-mode ? "WinTube · Offline Library" : "WinTube";
-                                    color: Theme.text-primary;
-                                    font-size: 20px;
+                                    text: "Search";
+                                    color: #ffffff;
+                                    font-size: 13px;
                                     font-weight: 700;
+                                    horizontal-alignment: center;
                                     vertical-alignment: center;
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 10px;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 96px;
-                                        height: 34px;
-                                        border-radius: Theme.radius-sm;
-                                        background: ref-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
-                                        border-width: 1px;
-                                        border-color: Theme.border-hairline;
-
-                                        ref-ta := TouchArea {
-                                            width: 100%;
-                                            height: 100%;
-                                            mouse-cursor: pointer;
-                                            clicked => { root.refresh-home(); }
-                                        }
-
-                                        Text {
-                                            text: "Refresh";
-                                            color: Theme.text-primary;
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -508,7 +588,9 @@ export component AppWindow inherits Window {
                 active-downloads: root.active-downloads;
 
                 tab-selected(idx) => {
-                    root.player-open = false;
+                    if (root.player-open) {
+                        root.close-player();
+                    }
                     root.channel-open = false;
                     if (idx == 0) {
                         root.offline-mode = false;
@@ -519,7 +601,9 @@ export component AppWindow inherits Window {
                     root.last-scroll-y = 0px;
                 }
                 toggle-offline => {
-                    root.player-open = false;
+                    if (root.player-open) {
+                        root.close-player();
+                    }
                     root.channel-open = false;
                     root.toggle-offline-mode();
                     if (!root.offline-mode) {

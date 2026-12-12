@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use slint::Weak;
@@ -20,6 +20,7 @@ pub struct DownloadManager {
     client: Arc<InnerTubeClient>,
     ui_weak: Weak<AppWindow>,
     paused_ids: Arc<Mutex<HashMap<String, bool>>>,
+    cancelled_ids: Arc<Mutex<HashSet<String>>>,
 }
 
 impl DownloadManager {
@@ -35,6 +36,7 @@ impl DownloadManager {
             client,
             ui_weak,
             paused_ids: Arc::new(Mutex::new(HashMap::new())),
+            cancelled_ids: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -44,7 +46,9 @@ impl DownloadManager {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let id = format!("dl-{nanos}");
-        let mut target_dir = dirs::video_dir().unwrap_or_else(|| PathBuf::from("."));
+        let mut target_dir = dirs::video_dir()
+            .or_else(dirs::download_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
         target_dir.push("WinTube");
         let _ = std::fs::create_dir_all(&target_dir);
 
@@ -67,11 +71,11 @@ impl DownloadManager {
             video_id: video_id.clone(),
             title,
             channel,
-            quality: "HD MP4".to_string(),
+            quality: "MP4".to_string(),
             format: "MP4".to_string(),
             status: "downloading".to_string(),
             progress: 0.0,
-            speed_text: "Connecting...".to_string(),
+            speed_text: "Resolving stream...".to_string(),
             size_text: "—".to_string(),
             file_path: file_path.clone(),
         };
@@ -83,51 +87,65 @@ impl DownloadManager {
         let client = self.client.clone();
         let ui_weak = self.ui_weak.clone();
         let paused_map = self.paused_ids.clone();
+        let cancelled_set = self.cancelled_ids.clone();
 
         self.rt.spawn(async move {
             let manifest = match client.fetch_player(&video_id).await {
                 Ok(m) => m,
                 Err(_) => {
                     record.status = "failed".to_string();
+                    record.speed_text = "Could not resolve YouTube stream".to_string();
                     let _ = db.upsert_download(&record);
                     notify_ui_handle(&ui_weak, &db);
                     return;
                 }
             };
 
-            let stream_url = manifest
+            // Prefer progressive muxed MP4 (video + audio together in one playable .mp4),
+            // then fall back to adaptive H.264 MP4, then any direct MP4 URL.
+            let chosen_fmt = manifest
                 .formats
                 .iter()
                 .find(|f| {
                     f.url.is_some()
+                        && f.is_progressive
                         && f.mime_type.contains("video/mp4")
                         && f.codecs.contains("avc1")
                 })
-                .or_else(|| manifest.formats.iter().find(|f| f.url.is_some()))
-                .and_then(|f| f.url.clone());
+                .or_else(|| {
+                    manifest.formats.iter().find(|f| {
+                        f.url.is_some()
+                            && f.mime_type.contains("video/mp4")
+                            && f.codecs.contains("avc1")
+                    })
+                })
+                .or_else(|| {
+                    manifest
+                        .formats
+                        .iter()
+                        .find(|f| f.url.is_some() && f.mime_type.contains("video/mp4"))
+                })
+                .or_else(|| manifest.formats.iter().find(|f| f.url.is_some()));
 
-            let Some(stream_url) = stream_url else {
+            let Some(fmt) = chosen_fmt else {
                 record.status = "failed".to_string();
+                record.speed_text = "No downloadable MP4 stream".to_string();
                 let _ = db.upsert_download(&record);
                 notify_ui_handle(&ui_weak, &db);
                 return;
             };
 
-            let Ok(response) = client
-                .http_client()
-                .get(&stream_url)
-                .header("User-Agent", &manifest.user_agent)
-                .send()
-                .await
-            else {
+            let Some(stream_url) = fmt.url.clone() else {
                 record.status = "failed".to_string();
+                record.speed_text = "Stream URL unavailable".to_string();
                 let _ = db.upsert_download(&record);
                 notify_ui_handle(&ui_weak, &db);
                 return;
             };
 
-            let total_bytes = response.content_length().unwrap_or(1);
-            record.size_text = format!("{:.1} MB", total_bytes as f64 / 1_048_576.0);
+            record.quality = fmt.quality_label.clone();
+            let _ = db.upsert_download(&record);
+            notify_ui_handle(&ui_weak, &db);
 
             let Ok(mut file) = OpenOptions::new()
                 .create(true)
@@ -137,41 +155,169 @@ impl DownloadManager {
                 .await
             else {
                 record.status = "failed".to_string();
+                record.speed_text = "Cannot write to Videos\\WinTube".to_string();
                 let _ = db.upsert_download(&record);
                 notify_ui_handle(&ui_weak, &db);
                 return;
             };
 
-            let mut stream = response.bytes_stream();
-            let mut downloaded: u64 = 0;
+            // Download in 2 MB Range chunks to avoid YouTube throttling and support clean pause/resume
+            const CHUNK_SIZE: u64 = 2_097_152;
+            let mut offset: u64 = 0;
+            let mut total_bytes: Option<u64> = fmt.content_length;
+            let mut last_ui_push = Instant::now();
+            let started_at = Instant::now();
 
-            while let Some(chunk_res) = stream.next().await {
-                while paused_map
+            loop {
+                if cancelled_set
                     .lock()
                     .ok()
-                    .and_then(|m| m.get(&id).copied())
+                    .map(|s| s.contains(&id))
                     .unwrap_or(false)
                 {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    let _ = tokio::fs::remove_file(&file_path).await;
+                    return;
                 }
 
-                if let Ok(chunk) = chunk_res {
-                    if file.write_all(&chunk).await.is_err() {
-                        record.status = "failed".to_string();
+                if let Some(total) = total_bytes {
+                    if offset >= total && total > 0 {
                         break;
                     }
-                    downloaded += chunk.len() as u64;
-                    record.progress = (downloaded as f64 / total_bytes as f64).min(1.0);
-                    let _ = db.upsert_download(&record);
-                    notify_ui_handle(&ui_weak, &db);
+                }
+
+                let end = match total_bytes {
+                    Some(total) if total > 0 => (offset + CHUNK_SIZE - 1).min(total - 1),
+                    _ => offset + CHUNK_SIZE - 1,
+                };
+
+                let response = match client
+                    .http_client()
+                    .get(&stream_url)
+                    .header("User-Agent", &manifest.user_agent)
+                    .header("Range", format!("bytes={offset}-{end}"))
+                    .timeout(Duration::from_secs(60))
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(_) => {
+                        record.status = "failed".to_string();
+                        record.speed_text = "Network error while downloading".to_string();
+                        break;
+                    }
+                };
+
+                let status = response.status();
+                if !status.is_success() && status.as_u16() != 206 {
+                    record.status = "failed".to_string();
+                    record.speed_text = format!("Stream rejected (HTTP {})", status.as_u16());
+                    break;
+                }
+
+                if let Some(cr_total) = response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.rsplit('/').next())
+                    .and_then(|n| n.trim().parse::<u64>().ok())
+                {
+                    total_bytes = Some(cr_total);
+                    record.size_text = format!("{:.1} MB", cr_total as f64 / 1_048_576.0);
+                } else if status.as_u16() == 200 {
+                    if let Some(cl) = response.content_length() {
+                        total_bytes = Some(cl);
+                        record.size_text = format!("{:.1} MB", cl as f64 / 1_048_576.0);
+                    }
+                }
+
+                let mut stream = response.bytes_stream();
+                let mut got_this_chunk: u64 = 0;
+
+                while let Some(chunk_res) = stream.next().await {
+                    if cancelled_set
+                        .lock()
+                        .ok()
+                        .map(|s| s.contains(&id))
+                        .unwrap_or(false)
+                    {
+                        let _ = tokio::fs::remove_file(&file_path).await;
+                        return;
+                    }
+
+                    let mut was_paused = false;
+                    while paused_map
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&id).copied())
+                        .unwrap_or(false)
+                    {
+                        if !was_paused {
+                            was_paused = true;
+                            record.status = "paused".to_string();
+                            record.speed_text = "Paused".to_string();
+                            let _ = db.upsert_download(&record);
+                            notify_ui_handle(&ui_weak, &db);
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    if was_paused {
+                        record.status = "downloading".to_string();
+                    }
+
+                    match chunk_res {
+                        Ok(chunk) => {
+                            if file.write_all(&chunk).await.is_err() {
+                                record.status = "failed".to_string();
+                                record.speed_text = "Disk write error".to_string();
+                                break;
+                            }
+                            got_this_chunk += chunk.len() as u64;
+                            offset += chunk.len() as u64;
+
+                            if last_ui_push.elapsed() >= Duration::from_millis(250) {
+                                last_ui_push = Instant::now();
+                                let elapsed_secs = started_at.elapsed().as_secs_f64().max(0.2);
+                                let mb_s = (offset as f64 / 1_048_576.0) / elapsed_secs;
+                                record.speed_text = format!("{mb_s:.1} MB/s");
+                                if let Some(total) = total_bytes {
+                                    if total > 0 {
+                                        record.progress = (offset as f64 / total as f64).min(1.0);
+                                        record.size_text =
+                                            format!("{:.1} MB", total as f64 / 1_048_576.0);
+                                    }
+                                } else {
+                                    record.size_text =
+                                        format!("{:.1} MB", offset as f64 / 1_048_576.0);
+                                }
+                                let _ = db.upsert_download(&record);
+                                notify_ui_handle(&ui_weak, &db);
+                            }
+                        }
+                        Err(_) => {
+                            record.status = "failed".to_string();
+                            record.speed_text = "Connection interrupted".to_string();
+                            break;
+                        }
+                    }
+                }
+
+                if record.status == "failed" || status.as_u16() == 200 || got_this_chunk == 0 {
+                    break;
                 }
             }
 
-            if record.status != "failed" {
+            let _ = file.flush().await;
+
+            if record.status != "failed" && offset > 0 {
                 record.status = "completed".to_string();
                 record.progress = 1.0;
                 record.speed_text = "Saved offline".to_string();
+                record.size_text = format!("{:.1} MB", offset as f64 / 1_048_576.0);
+            } else if record.status != "failed" {
+                record.status = "failed".to_string();
+                record.speed_text = "Downloaded 0 bytes".to_string();
             }
+
             let _ = db.upsert_download(&record);
             notify_ui_handle(&ui_weak, &db);
         });
@@ -186,6 +332,9 @@ impl DownloadManager {
     }
 
     pub fn remove(&self, id: &str) {
+        if let Ok(mut set) = self.cancelled_ids.lock() {
+            set.insert(id.to_string());
+        }
         let _ = self.db.remove_download(id);
         self.notify_ui();
     }

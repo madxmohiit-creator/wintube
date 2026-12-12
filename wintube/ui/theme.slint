@@ -1,9 +1,9 @@
-// Reactive dark design tokens for WinTube (opaque by default so Windows desktop wallpaper never bleeds through).
+// Reactive dark design tokens for WinTube (Windows 11 Mica Cyan default; opaque window surface prevents wallpaper bleed).
 
 export global Theme {
-    in-out property <int> preset-index: 0;
+    in-out property <int> preset-index: 1;
     in-out property <float> glass-alpha: 1.0;
-    in-out property <string> vibrancy-mode: "solid";
+    in-out property <string> vibrancy-mode: "mica";
 
     out property <color> bg-window:
         preset-index == 0 ? #0b0d13 :
@@ -13,7 +13,7 @@ export global Theme {
 
     out property <color> surface-glass:
         preset-index == 0 ? #151924 :
-        preset-index == 1 ? #121c2d :
+        preset-index == 1 ? #131c2b :
         preset-index == 2 ? #10111a :
                             #1a1715;
 
@@ -23,9 +23,9 @@ export global Theme {
         preset-index == 2 ? #181a28 :
                             #26221e;
 
-    out property <color> dock-glass: #121621f5;
-    out property <color> border-hairline: #ffffff1a;
-    out property <color> border-strong: #ffffff33;
+    out property <color> dock-glass: #111827f5;
+    out property <color> border-hairline: #94c5ff1f;
+    out property <color> border-strong: #94c5ff3d;
 
     out property <color> accent:
         preset-index == 0 ? #e50914 :

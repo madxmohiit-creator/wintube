@@ -68,7 +68,7 @@ export const THEME_PRESETS: ThemePreset[] = [
 ];
 
 export const DEFAULT_THEME_CONFIG: ThemeConfig = {
-  presetId: 'obsidian-crimson',
+  presetId: 'mica-cyan',
   glassOpacity: 0.72,
   blurRadius: 20,
   vibrancyMode: 'mica',

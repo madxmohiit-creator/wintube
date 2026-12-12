@@ -8,17 +8,25 @@ component VideoTile inherits Rectangle {
     callback add-to-playlist(string);
     callback open-channel(string);
 
+    property <bool> is-hovered: card-ta.has-hover || ch-ta.has-hover || pl-btn.has-hover || dl-btn.has-hover;
+
     min-width: 240px;
     height: 274px;
+    y: root.is-hovered ? 0px : 5px;
     horizontal-stretch: 1;
     border-radius: Theme.radius-md;
-    background: card-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+    background: root.is-hovered ? Theme.surface-elevated : Theme.surface-glass;
     border-width: 1px;
-    border-color: card-ta.has-hover ? Theme.border-strong : Theme.border-hairline;
+    border-color: root.is-hovered ? Theme.accent : Theme.border-hairline;
+    drop-shadow-blur: root.is-hovered ? 22px : 0px;
+    drop-shadow-color: root.is-hovered ? #00000090 : transparent;
+    drop-shadow-offset-y: root.is-hovered ? 10px : 0px;
     clip: true;
 
-    animate background { duration: 150ms; easing: ease-out; }
-    animate border-color { duration: 150ms; easing: ease-out; }
+    animate y { duration: 180ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate background { duration: 160ms; easing: ease-out; }
+    animate border-color { duration: 160ms; easing: ease-out; }
+    animate drop-shadow-blur { duration: 180ms; easing: ease-out; }
 
     card-ta := TouchArea {
         width: 100%;
@@ -38,10 +46,15 @@ component VideoTile inherits Rectangle {
             clip: true;
 
             Image {
-                width: 100%;
-                height: 100%;
+                width: root.is-hovered ? parent.width * 1.06 : parent.width;
+                height: root.is-hovered ? parent.height * 1.06 : parent.height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
                 source: root.item.thumbnail;
                 image-fit: cover;
+
+                animate width { duration: 240ms; easing: ease-out; }
+                animate height { duration: 240ms; easing: ease-out; }
             }
 
             if root.item.duration != "": Rectangle {
@@ -171,7 +184,7 @@ export component DynamicVideoGrid inherits VerticalLayout {
     callback open-channel(string);
     callback refresh-requested();
 
-    spacing: 16px;
+    spacing: 14px;
 
     if root.is-loading: Rectangle {
         height: 160px;
@@ -238,12 +251,12 @@ export component DynamicVideoGrid inherits VerticalLayout {
     }
 
     for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
-        height: 274px;
+        height: 282px;
         spacing: 16px;
 
         for col-idx in Math.max(1, root.columns): Rectangle {
             horizontal-stretch: 1;
-            height: 274px;
+            height: 282px;
             background: transparent;
 
             if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {

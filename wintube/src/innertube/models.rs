@@ -24,6 +24,8 @@ pub struct StreamFormat {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub content_length: Option<u64>,
+    #[serde(default)]
+    pub is_progressive: bool,
     pub url: Option<String>,
 }
 

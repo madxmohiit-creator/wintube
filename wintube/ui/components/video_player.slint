@@ -16,6 +16,7 @@ export component VideoPlayerView inherits VerticalLayout {
     in property <[StreamFormatData]> formats;
     in property <string> selected-audio-label: "Original";
     in property <[AudioTrackData]> audio-tracks;
+    in property <string> player-status: "";
 
     // Live Like / Dislike & Comments
     in property <string> like-count-text: "";
@@ -169,6 +170,26 @@ export component VideoPlayerView inherits VerticalLayout {
                 height: 100%;
                 source: root.video-frame;
                 image-fit: contain;
+            }
+
+            if root.player-status != "": Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 28px;
+                width: Math.min(parent.width - 64px, Math.max(220px, status-txt.preferred-width + 36px));
+                height: 40px;
+                border-radius: 20px;
+                background: #0b101ce0;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+
+                status-txt := Text {
+                    text: root.player-status;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
 
             Rectangle {
