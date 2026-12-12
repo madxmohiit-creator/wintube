@@ -1,0 +1,124 @@
+import { Theme } from "../theme.slint";
+
+export component PipWindow inherits Window {
+    title: "WinTube PiP";
+    width: 420px;
+    height: 236px;
+    always-on-top: true;
+    no-frame: true;
+    background: transparent;
+
+    in property <image> video-frame;
+    in property <string> video-title: "";
+    in property <bool> is-playing: true;
+
+    callback toggle-play();
+    callback restore-main();
+    callback close-pip();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 16px;
+        background: #090b10;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        clip: true;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.video-frame;
+            image-fit: cover;
+        }
+
+        hover-area := TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        Rectangle {
+            opacity: hover-area.has-hover ? 1.0 : 0.0;
+            animate opacity { duration: 150ms; }
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(180deg, #000000aa 0%, transparent 45%, #000000cc 100%);
+
+            VerticalLayout {
+                padding: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.video-title;
+                        color: #ffffff;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: #00000090;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-pip(); }
+                        }
+                        Text {
+                            text: "×";
+                            color: #ffffff;
+                            font-size: 15px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 84px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: Theme.accent;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-play(); }
+                        }
+                        Text {
+                            text: root.is-playing ? "Pause" : "Play";
+                            color: #ffffff;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 96px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: #ffffff26;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.restore-main(); }
+                        }
+                        Text {
+                            text: "Expand";
+                            color: #ffffff;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

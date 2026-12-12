@@ -1,0 +1,145 @@
+import { Theme } from "../theme.slint";
+import { ChannelProfileData, VideoCardData } from "../types.slint";
+import { DynamicVideoGrid } from "video_grid.slint";
+
+export component ChannelView inherits VerticalLayout {
+    in property <ChannelProfileData> channel;
+    in property <[VideoCardData]> videos;
+    in property <bool> is-loading: false;
+    in property <int> columns: 4;
+
+    callback close-channel();
+    callback play-video(string);
+    callback download-video(string);
+    callback add-to-playlist(string);
+
+    spacing: 20px;
+
+    HorizontalLayout {
+        alignment: start;
+
+        Rectangle {
+            height: 36px;
+            width: 108px;
+            border-radius: Theme.radius-sm;
+            background: back-ta.has-hover ? #ffffff1e : Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            back-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close-channel(); }
+            }
+
+            Text {
+                text: "← Back";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Native In-App Channel Header Card (Banner + Avatar + Subscribers + Bio)
+    Rectangle {
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+        clip: true;
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // Banner image
+            Rectangle {
+                height: 156px;
+                background: #0d1018;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.channel.banner;
+                    image-fit: cover;
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: @linear-gradient(180deg, transparent 30%, #090b10e0 100%);
+                }
+            }
+
+            // Profile identity row
+            HorizontalLayout {
+                padding: 20px;
+                spacing: 18px;
+                alignment: start;
+
+                Rectangle {
+                    width: 78px;
+                    height: 78px;
+                    border-radius: 39px;
+                    background: #141824;
+                    border-width: 2px;
+                    border-color: Theme.border-strong;
+                    clip: true;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.channel.avatar;
+                        image-fit: cover;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 5px;
+
+                    Text {
+                        text: root.channel.name != "" ? root.channel.name : "Loading channel...";
+                        color: Theme.text-primary;
+                        font-size: 24px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: (root.channel.handle != "" ? root.channel.handle + " · " : "") + root.channel.subscribers;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                    }
+
+                    if root.channel.description != "": Text {
+                        text: root.channel.description;
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Videos";
+        color: Theme.text-primary;
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    DynamicVideoGrid {
+        items: root.videos;
+        columns: root.columns;
+        is-loading: root.is-loading;
+        empty-message: "No uploads found for this channel.";
+        play-video(id) => { root.play-video(id); }
+        download-video(id) => { root.download-video(id); }
+        add-to-playlist(id) => { root.add-to-playlist(id); }
+    }
+}

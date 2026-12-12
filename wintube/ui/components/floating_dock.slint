@@ -1,0 +1,255 @@
+import { Theme } from "../theme.slint";
+
+component NavIcon inherits Rectangle {
+    in property <int> icon-id;
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-size: 18px;
+
+    width: root.icon-size;
+    height: root.icon-size;
+
+    // 0: Home
+    if root.icon-id == 0: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 3 10.5 L 12 3 L 21 10.5 L 21 20 C 21 20.6 20.6 21 20 21 L 15 21 L 15 14 L 9 14 L 9 21 L 4 21 C 3.4 21 3 20.6 3 20 Z";
+        stroke: root.icon-color;
+        stroke-width: 1.9px;
+        fill: transparent;
+    }
+
+    // 1: Search
+    if root.icon-id == 1: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 11 4 A 7 7 0 1 0 11 18 A 7 7 0 1 0 11 4 Z M 16.2 16.2 L 21 21";
+        stroke: root.icon-color;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+
+    // 2: Playlists
+    if root.icon-id == 2: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 4 6 L 16 6 M 4 11 L 16 11 M 4 16 L 11 16 M 15 14 L 21 17.5 L 15 21 Z";
+        stroke: root.icon-color;
+        stroke-width: 1.9px;
+        fill: transparent;
+    }
+
+    // 3: Downloads
+    if root.icon-id == 3: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15.2 L 16.5 10.5 M 4 18 L 4 20 L 20 20 L 20 18";
+        stroke: root.icon-color;
+        stroke-width: 1.9px;
+        fill: transparent;
+    }
+
+    // 4: Settings (gear)
+    if root.icon-id == 4: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 Z M 19.4 15 L 21 13.5 L 21 10.5 L 19.4 9 L 18.6 7 L 19.5 5 L 17.3 2.8 L 15.3 3.7 L 13.5 3 L 12 1.5 L 10.5 3 L 8.7 3.7 L 6.7 2.8 L 4.5 5 L 5.4 7 L 4.6 9 L 3 10.5 L 3 13.5 L 4.6 15 L 5.4 17 L 4.5 19 L 6.7 21.2 L 8.7 20.3 L 10.5 21 L 12 22.5 L 13.5 21 L 15.3 20.3 L 17.3 21.2 L 19.5 19 L 18.6 17 Z";
+        stroke: root.icon-color;
+        stroke-width: 1.7px;
+        fill: transparent;
+    }
+
+    // 5: Offline
+    if root.icon-id == 5: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M 3 3 L 21 21 M 8.5 16.5 C 10.4 14.9 13.6 14.9 15.5 16.5 M 5 12.5 C 7.2 10.5 9.8 9.6 12.5 9.8 M 16.2 10.5 C 17.3 11 18.2 11.7 19 12.5 M 12 19.5 L 12.01 19.5";
+        stroke: root.icon-color;
+        stroke-width: 1.9px;
+        fill: transparent;
+    }
+}
+
+component DockTab inherits Rectangle {
+    in property <int> icon-id;
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 44px;
+    min-width: 104px;
+    border-radius: 22px;
+    background: active ? Theme.accent-soft : (ta.has-hover ? #ffffff12 : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: active ? Theme.accent : transparent;
+
+    animate background { duration: 180ms; easing: ease-out; }
+    animate border-color { duration: 180ms; easing: ease-out; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 7px;
+        alignment: center;
+
+        NavIcon {
+            icon-id: root.icon-id;
+            icon-size: 16px;
+            icon-color: root.active ? Theme.accent : Theme.text-secondary;
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            animate color { duration: 160ms; }
+        }
+    }
+}
+
+export component FloatingDock inherits Rectangle {
+    in-out property <int> active-tab: 0;
+    in-out property <bool> folded: false;
+    in property <bool> offline-mode: false;
+    in property <int> active-downloads: 0;
+
+    callback tab-selected(int);
+    callback toggle-offline();
+    callback expand-requested();
+
+    property <int> folded-icon-id: (root.offline-mode && root.active-tab == 0) ? 5 : root.active-tab;
+
+    width: root.folded ? 58px : 736px;
+    height: root.folded ? 58px : 60px;
+    border-radius: root.folded ? 29px : Theme.radius-dock;
+    background: Theme.dock-glass;
+    border-width: 1px;
+    border-color: root.folded ? ((root.offline-mode && root.active-tab == 0) ? #f59e0b88 : Theme.accent) : Theme.border-strong;
+    clip: true;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: #00000095;
+    drop-shadow-offset-y: 12px;
+
+    animate width { duration: 280ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate height { duration: 280ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate border-radius { duration: 280ms; easing: ease-out; }
+    animate border-color { duration: 220ms; easing: ease-out; }
+
+    if root.folded: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: fold-ta.has-hover ? #ffffff14 : transparent;
+        animate background { duration: 150ms; }
+
+        fold-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.folded = false;
+                root.expand-requested();
+            }
+        }
+
+        NavIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            icon-id: root.folded-icon-id;
+            icon-size: 22px;
+            icon-color: root.folded-icon-id == 5 ? #fbbf24 : Theme.accent;
+        }
+    }
+
+    if !root.folded: HorizontalLayout {
+        padding: 8px;
+        spacing: 6px;
+        alignment: center;
+
+        DockTab {
+            icon-id: 0;
+            label: "Home";
+            active: root.active-tab == 0 && !root.offline-mode;
+            clicked => { root.tab-selected(0); }
+        }
+        DockTab {
+            icon-id: 1;
+            label: "Search";
+            active: root.active-tab == 1;
+            clicked => { root.tab-selected(1); }
+        }
+        DockTab {
+            icon-id: 2;
+            label: "Playlists";
+            active: root.active-tab == 2;
+            clicked => { root.tab-selected(2); }
+        }
+        DockTab {
+            icon-id: 3;
+            label: root.active-downloads > 0 ? "Downloads (" + root.active-downloads + ")" : "Downloads";
+            active: root.active-tab == 3;
+            clicked => { root.tab-selected(3); }
+        }
+        DockTab {
+            icon-id: 4;
+            label: "Settings";
+            active: root.active-tab == 4;
+            clicked => { root.tab-selected(4); }
+        }
+
+        Rectangle {
+            width: 1px;
+            height: 24px;
+            background: Theme.border-hairline;
+        }
+
+        Rectangle {
+            height: 44px;
+            width: 104px;
+            border-radius: 22px;
+            background: root.offline-mode ? #f59e0b2b : (off-ta.has-hover ? #ffffff12 : transparent);
+            border-width: root.offline-mode ? 1px : 0px;
+            border-color: #f59e0b;
+            animate background { duration: 160ms; }
+
+            off-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-offline(); }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+
+                NavIcon {
+                    icon-id: 5;
+                    icon-size: 15px;
+                    icon-color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
+                }
+
+                Text {
+                    text: root.offline-mode ? "Offline" : "Online";
+                    color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+// Shared data contracts between the Rust Tokio backend and Slint UI components.
+
+export struct VideoCardData {
+    id: string,
+    title: string,
+    channel: string,
+    duration: string,
+    views: string,
+    published: string,
+    category: string,
+    thumbnail: image,
+    is-offline: bool,
+}
+
+export struct ChannelProfileData {
+    id: string,
+    name: string,
+    handle: string,
+    subscribers: string,
+    description: string,
+    avatar: image,
+    banner: image,
+}
+
+export struct StreamFormatData {
+    itag: int,
+    quality-label: string,
+    mime-type: string,
+    codecs: string,
+    bitrate-kbps: int,
+    fps: int,
+}
+
+export struct AudioTrackData {
+    index: int,
+    label: string,
+    language: string,
+}
+
+export struct ChannelCardData {
+    id: string,
+    name: string,
+    handle: string,
+    subscribers: string,
+    description: string,
+    avatar: image,
+}
+
+export struct CommentData {
+    id: string,
+    author: string,
+    text: string,
+    published: string,
+    likes: string,
+    avatar: image,
+}
+
+export struct PlaylistData {
+    id: string,
+    name: string,
+    description: string,
+    video-count: int,
+}
+
+export struct DownloadItemData {
+    id: string,
+    video-id: string,
+    title: string,
+    channel: string,
+    quality: string,
+    format: string,
+    status: string,
+    progress: float,
+    speed-text: string,
+    size-text: string,
+    file-path: string,
+}

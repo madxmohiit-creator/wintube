@@ -1,0 +1,132 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { PlaylistData } from "../types.slint";
+
+export component PlaylistManagerView inherits VerticalLayout {
+    in property <[PlaylistData]> playlists;
+    in-out property <string> new-playlist-name: "";
+
+    callback create-playlist(string);
+    callback open-playlist(string);
+    callback delete-playlist(string);
+
+    spacing: 18px;
+
+    Text {
+        text: "Custom Playlists";
+        color: Theme.text-primary;
+        font-size: 24px;
+        font-weight: 700;
+    }
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        LineEdit {
+            placeholder-text: "Create a new local playlist (e.g. Offline Flights, Rust Deep Dives)...";
+            text <=> root.new-playlist-name;
+            horizontal-stretch: 1;
+            accepted(val) => {
+                if val != "" {
+                    root.create-playlist(val);
+                    root.new-playlist-name = "";
+                }
+            }
+        }
+
+        Rectangle {
+            width: 148px;
+            height: 38px;
+            border-radius: Theme.radius-sm;
+            background: Theme.accent;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.new-playlist-name != "" {
+                        root.create-playlist(root.new-playlist-name);
+                        root.new-playlist-name = "";
+                    }
+                }
+            }
+            Text {
+                text: "Create Playlist";
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    for pl in root.playlists: Rectangle {
+        height: 76px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+
+        HorizontalLayout {
+            padding: 18px;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: pl.name;
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: pl.description + " · " + pl.video-count + " videos";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                Rectangle {
+                    width: 104px;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-playlist(pl.id); }
+                    }
+                    Text {
+                        text: "Play Queue";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 72px;
+                    height: 34px;
+                    border-radius: 8px;
+                    background: #ffffff0e;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.delete-playlist(pl.id); }
+                    }
+                    Text {
+                        text: "Delete";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

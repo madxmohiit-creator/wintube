@@ -1,0 +1,679 @@
+import { Theme } from "../theme.slint";
+import { AudioTrackData, CommentData, StreamFormatData, VideoCardData } from "../types.slint";
+
+export component VideoPlayerView inherits VerticalLayout {
+    in property <VideoCardData> current-video;
+    in property <image> video-frame;
+    in property <bool> is-playing: false;
+    in property <bool> is-muted: false;
+    in property <bool> audio-only: false;
+    in property <bool> ambient-mode: true;
+    in property <color> ambient-color: #e11d48;
+    in property <float> progress: 0.0;
+    in property <string> current-time-text: "0:00";
+    in property <string> duration-text: "0:00";
+    in property <string> selected-quality: "HD MP4";
+    in property <[StreamFormatData]> formats;
+    in property <string> selected-audio-label: "Original";
+    in property <[AudioTrackData]> audio-tracks;
+
+    // Live Like / Dislike & Comments
+    in property <string> like-count-text: "";
+    in property <string> dislike-count-text: "";
+    in property <float> like-ratio: 0.92;
+    in property <int> user-vote: 0; // 0 = none, 1 = like, -1 = dislike
+    in property <string> comment-count-text: "";
+    in property <bool> comments-loading: false;
+    in property <[CommentData]> comments;
+
+    callback toggle-play();
+    callback toggle-mute();
+    callback toggle-audio-only();
+    callback toggle-like();
+    callback toggle-dislike();
+    callback seek-relative(int);
+    callback seek-ratio(float);
+    callback select-quality(int);
+    callback select-audio-track(int);
+    callback open-pip();
+    callback close-player();
+    callback download-current();
+    callback open-channel(string);
+
+    spacing: 18px;
+
+    HorizontalLayout {
+        alignment: space-between;
+
+        Rectangle {
+            height: 36px;
+            width: 112px;
+            border-radius: Theme.radius-sm;
+            background: back-ta.has-hover ? #ffffff1e : Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            back-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.close-player(); }
+            }
+
+            Text {
+                text: "← Back";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            Rectangle {
+                height: 36px;
+                width: 118px;
+                border-radius: Theme.radius-sm;
+                background: root.audio-only ? Theme.accent-soft : Theme.surface-glass;
+                border-width: 1px;
+                border-color: root.audio-only ? Theme.accent : Theme.border-hairline;
+
+                ao-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-audio-only(); }
+                }
+
+                Text {
+                    text: root.audio-only ? "Audio Only: On" : "Audio Only";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                width: 158px;
+                border-radius: Theme.radius-sm;
+                background: pip-ta.has-hover ? Theme.accent : Theme.surface-glass;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+
+                pip-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-pip(); }
+                }
+
+                Text {
+                    text: "Picture-in-Picture (P)";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                width: 132px;
+                border-radius: Theme.radius-sm;
+                background: dl-ta.has-hover ? #ffffff22 : Theme.surface-glass;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                dl-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.download-current(); }
+                }
+
+                Text {
+                    text: "Save Offline";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Video Viewport with Hardware-Accelerated Ambient Mode Glow (controlled from Settings)
+    Rectangle {
+        height: 480px;
+        border-radius: Theme.radius-lg;
+        background: #000000;
+        border-width: 1px;
+        border-color: root.ambient-mode ? root.ambient-color.with-alpha(0.45) : Theme.border-hairline;
+        drop-shadow-blur: root.ambient-mode ? 78px : 0px;
+        drop-shadow-color: root.ambient-mode ? root.ambient-color.with-alpha(0.55) : transparent;
+        drop-shadow-offset-y: 8px;
+
+        animate drop-shadow-color { duration: 420ms; easing: ease-out; }
+        animate drop-shadow-blur { duration: 320ms; easing: ease-out; }
+        animate border-color { duration: 420ms; easing: ease-out; }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-lg;
+            background: #000000;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.video-frame;
+                image-fit: contain;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: parent.height - self.height - 16px;
+                width: parent.width - 32px;
+                height: 76px;
+                border-radius: Theme.radius-md;
+                background: #0b0e16d6;
+                border-width: 1px;
+                border-color: Theme.border-strong;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    scrubber := Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: #ffffff26;
+
+                        Rectangle {
+                            width: parent.width * clamp(root.progress, 0.0, 1.0);
+                            height: 100%;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.seek-ratio(clamp(self.mouse-x / scrubber.width, 0.0, 1.0));
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            Rectangle {
+                                width: 82px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: Theme.accent;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-play(); }
+                                }
+                                Text {
+                                    text: root.is-playing ? "Pause" : "Play";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 48px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: #ffffff14;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.seek-relative(-10); }
+                                }
+                                Text {
+                                    text: "-10s";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 48px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: #ffffff14;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.seek-relative(10); }
+                                }
+                                Text {
+                                    text: "+10s";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.current-time-text + " / " + root.duration-text;
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            Rectangle {
+                                width: 68px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: #ffffff14;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-mute(); }
+                                }
+                                Text {
+                                    text: root.is-muted ? "Unmute" : "Mute";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: root.selected-quality;
+                                color: Theme.accent;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 20px;
+
+        VerticalLayout {
+            horizontal-stretch: 2;
+            spacing: 12px;
+
+            Text {
+                text: root.current-video.title;
+                color: Theme.text-primary;
+                font-size: 22px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+
+                    // Opens Channel natively inside WinTube (zero external browser)
+                    Rectangle {
+                        height: 34px;
+                        min-width: 140px;
+                        border-radius: 17px;
+                        background: ch-pill.has-hover ? Theme.accent-soft : Theme.surface-glass;
+                        border-width: 1px;
+                        border-color: ch-pill.has-hover ? Theme.accent : Theme.border-hairline;
+
+                        ch-pill := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.current-video.channel != "") {
+                                    root.open-channel(root.current-video.channel);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            Text {
+                                text: root.current-video.channel;
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.current-video.views + (root.current-video.published != "" ? " · " + root.current-video.published : "");
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Native Like / Dislike Counter Pill with Ratio Bar
+                VerticalLayout {
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 17px;
+                        background: Theme.surface-glass;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+                        clip: true;
+
+                        HorizontalLayout {
+                            Rectangle {
+                                min-width: 92px;
+                                background: root.user-vote == 1 ? Theme.accent-soft : (like-ta.has-hover ? #ffffff12 : transparent);
+                                like-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-like(); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 6px;
+                                    alignment: center;
+                                    Path {
+                                        width: 14px;
+                                        height: 14px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        stroke: root.user-vote == 1 ? Theme.accent : Theme.text-primary;
+                                        stroke-width: 2px;
+                                        commands: "M7 10v12 M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z";
+                                    }
+                                    Text {
+                                        text: root.like-count-text != "" ? root.like-count-text : "Like";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 1px;
+                                background: Theme.border-hairline;
+                            }
+
+                            Rectangle {
+                                min-width: 86px;
+                                background: root.user-vote == -1 ? #ef444428 : (dislike-ta.has-hover ? #ffffff12 : transparent);
+                                dislike-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-dislike(); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 6px;
+                                    alignment: center;
+                                    Path {
+                                        width: 14px;
+                                        height: 14px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        stroke: root.user-vote == -1 ? #f87171 : Theme.text-secondary;
+                                        stroke-width: 2px;
+                                        commands: "M17 14V2 M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z";
+                                    }
+                                    Text {
+                                        text: root.dislike-count-text != "" ? root.dislike-count-text : "Dislike";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Like / Dislike ratio bar
+                    Rectangle {
+                        height: 3px;
+                        border-radius: 2px;
+                        background: #ffffff1f;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * clamp(root.like-ratio, 0.0, 1.0);
+                            height: 100%;
+                            background: Theme.accent;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-height: 128px;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+
+                Text {
+                    text: "InnerTube Adaptive Streams";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+
+                for fmt in root.formats: Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: fmt.quality-label == root.selected-quality ? Theme.accent-soft : #ffffff08;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-quality(fmt.itag); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: space-between;
+
+                        Text {
+                            text: fmt.quality-label + " (" + fmt.codecs + ")";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: fmt.bitrate-kbps + " kbps";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.audio-tracks.length > 0: VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Audio Language · " + root.selected-audio-label;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 700;
+                    }
+
+                    for trk in root.audio-tracks: Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: trk.label == root.selected-audio-label ? Theme.accent-soft : #ffffff08;
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-audio-track(trk.index); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+
+                            Text {
+                                text: trk.label;
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: trk.language;
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Native In-App YouTube Comments Section
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.comment-count-text != "" ? "Comments · " + root.comment-count-text : "Comments";
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                }
+                if root.comments-loading: Text {
+                    text: "Loading comments...";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+            }
+
+            if !root.comments-loading && root.comments.length == 0: Text {
+                text: "No comments loaded for this video.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+            }
+
+            for comment in root.comments: Rectangle {
+                border-radius: Theme.radius-sm;
+                background: #ffffff06;
+                border-width: 1px;
+                border-color: #ffffff0e;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: #ffffff14;
+                        clip: true;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: comment.avatar;
+                            image-fit: cover;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Rectangle {
+                                background: transparent;
+                                c-auth := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (comment.author != "") {
+                                            root.open-channel(comment.author);
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: comment.author;
+                                    color: c-auth.has-hover ? Theme.accent : Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                }
+                            }
+
+                            Text {
+                                text: comment.published;
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: comment.text;
+                            color: #e2e8f0;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+
+                        if comment.likes != "" && comment.likes != "0": Text {
+                            text: "♥ " + comment.likes;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

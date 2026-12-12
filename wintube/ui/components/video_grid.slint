@@ -1,0 +1,204 @@
+import { Theme } from "../theme.slint";
+import { VideoCardData } from "../types.slint";
+
+component VideoTile inherits Rectangle {
+    in property <VideoCardData> item;
+    callback play(string);
+    callback queue-download(string);
+    callback add-to-playlist(string);
+    callback open-channel(string);
+
+    min-width: 260px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-md;
+    background: card-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+    border-width: 1px;
+    border-color: card-ta.has-hover ? Theme.border-strong : Theme.border-hairline;
+    clip: true;
+
+    animate background { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 150ms; easing: ease-out; }
+
+    card-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.play(root.item.id); }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        Rectangle {
+            height: Math.max(150px, root.width * 0.5625);
+            background: #0d1018;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.thumbnail;
+                image-fit: cover;
+            }
+
+            if root.item.duration != "": Rectangle {
+                x: parent.width - self.width - 10px;
+                y: parent.height - self.height - 10px;
+                width: 54px;
+                height: 22px;
+                border-radius: 6px;
+                background: #000000cc;
+
+                Text {
+                    text: root.item.duration;
+                    color: #ffffff;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+
+            Text {
+                text: root.item.title;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 22px;
+                    background: transparent;
+
+                    ch-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (root.item.channel != "") {
+                                root.open-channel(root.item.channel);
+                            }
+                        }
+                    }
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.item.channel + (root.item.views != "" ? " · " + root.item.views : "");
+                        color: ch-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    Rectangle {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: pl-btn.has-hover ? #ffffff22 : #ffffff0e;
+                        pl-btn := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.add-to-playlist(root.item.id); }
+                        }
+                        Text {
+                            text: "+";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: dl-btn.has-hover ? Theme.accent : #ffffff0e;
+                        dl-btn := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.queue-download(root.item.id); }
+                        }
+                        Text {
+                            text: "↓";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DynamicVideoGrid inherits VerticalLayout {
+    in property <[VideoCardData]> items;
+    in property <bool> is-loading: false;
+    in property <string> empty-message: "Search or refresh to load videos from YouTube.";
+    in property <int> columns: 4;
+
+    callback play-video(string);
+    callback download-video(string);
+    callback add-to-playlist(string);
+    callback open-channel(string);
+
+    spacing: 16px;
+
+    if root.is-loading: Rectangle {
+        height: 160px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        Text {
+            text: "Loading videos from YouTube...";
+            color: Theme.text-secondary;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.is-loading && root.items.length == 0: Rectangle {
+        height: 180px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+        Text {
+            text: root.empty-message;
+            color: Theme.text-secondary;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
+        spacing: 16px;
+
+        for col-idx in Math.max(1, root.columns): Rectangle {
+            horizontal-stretch: 1;
+            property <int> idx: row-idx * Math.max(1, root.columns) + col-idx;
+
+            if idx < root.items.length: VideoTile {
+                width: 100%;
+                item: root.items[idx];
+                play(id) => { root.play-video(id); }
+                queue-download(id) => { root.download-video(id); }
+                add-to-playlist(id) => { root.add-to-playlist(id); }
+                open-channel(ch) => { root.open-channel(ch); }
+            }
+        }
+    }
+}

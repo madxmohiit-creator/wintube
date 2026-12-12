@@ -1,0 +1,6 @@
+{
+  "name": "AetherTube",
+  "description": "A native-style Windows YouTube frontend powered by Rust and Slint with direct InnerTube API integration, dark glass aesthetics, Picture-in-Picture, offline playlists, download manager, and full downloadable Windows source code.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

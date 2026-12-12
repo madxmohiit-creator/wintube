@@ -1,0 +1,47 @@
+[package]
+name = "wintube"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+# 100% Pure Rust + Slint dependency graph for Windows GNU/MSYS2 builds:
+# - Zero C++ Skia / Qt (uses Slint's pure-Rust FemtoVG OpenGL GPU renderer + software fallback)
+# - Zero C SQLite / rusqlite (uses pure-Rust atomic serde_json local store)
+# - Zero OpenSSL / aws-lc-sys / ring C compilation on Windows (uses Windows built-in SChannel via pure-Rust FFI)
+# - Zero FFmpeg / mpv / yt-dlp / Python / CMake / Visual Studio Build Tools required
+[dependencies]
+slint = { version = "1.9.2", default-features = false, features = [
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "raw-window-handle-06",
+] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "5.0"
+futures-util = "0.3"
+anyhow = "1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rusty_h264 = "0.7"
+symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "mp3", "pcm"] }
+cpal = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls"] }
+window-vibrancy = "0.6"
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+
+[build-dependencies]
+slint-build = "1.9.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

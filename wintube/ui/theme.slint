@@ -1,0 +1,50 @@
+// Reactive dark-glass design tokens for Windows 10/11 Mica & Acrylic surfaces.
+
+export global Theme {
+    in-out property <int> preset-index: 0;
+    in-out property <float> glass-alpha: 0.72;
+    in-out property <string> vibrancy-mode: "mica";
+
+    out property <color> bg-window:
+        preset-index == 0 ? #090b10d8 :
+        preset-index == 1 ? #0a0f18d4 :
+        preset-index == 2 ? #030306e8 :
+                            #0d0c0bd8;
+
+    out property <color> surface-glass:
+        preset-index == 0 ? #141822b8 :
+        preset-index == 1 ? #131c2bb8 :
+        preset-index == 2 ? #0e0f18c8 :
+                            #191715b8;
+
+    out property <color> surface-elevated:
+        preset-index == 0 ? #1c2230d4 :
+        preset-index == 1 ? #1a263ad4 :
+        preset-index == 2 ? #161826dc :
+                            #24211ed4;
+
+    out property <color> dock-glass: #11151fd9;
+    out property <color> border-hairline: #ffffff18;
+    out property <color> border-strong: #ffffff2e;
+
+    out property <color> accent:
+        preset-index == 0 ? #e50914 :
+        preset-index == 1 ? #06b6d4 :
+        preset-index == 2 ? #8b5cf6 :
+                            #f59e0b;
+
+    out property <color> accent-soft:
+        preset-index == 0 ? #e509142e :
+        preset-index == 1 ? #06b6d42e :
+        preset-index == 2 ? #8b5cf633 :
+                            #f59e0b2e;
+
+    out property <color> text-primary: #f8fafc;
+    out property <color> text-secondary: #94a3b8;
+    out property <color> text-muted: #64748b;
+
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 14px;
+    out property <length> radius-lg: 20px;
+    out property <length> radius-dock: 28px;
+}

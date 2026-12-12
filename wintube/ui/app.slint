@@ -1,0 +1,451 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData } from "types.slint";
+import { FloatingDock } from "components/floating_dock.slint";
+import { DynamicVideoGrid } from "components/video_grid.slint";
+import { VideoPlayerView } from "components/video_player.slint";
+import { ChannelView } from "components/channel_view.slint";
+import { DownloadManagerView } from "components/download_manager.slint";
+import { PlaylistManagerView } from "components/playlist_view.slint";
+import { SettingsView } from "components/settings_view.slint";
+export { PipWindow } from "components/pip_window.slint";
+export { Theme, AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData };
+
+export component AppWindow inherits Window {
+    title: "WinTube";
+    preferred-width: 1400px;
+    preferred-height: 880px;
+    min-width: 900px;
+    min-height: 640px;
+    background: transparent;
+
+    in-out property <int> active-tab: 0;
+    in-out property <bool> player-open: false;
+    in-out property <bool> channel-open: false;
+    in-out property <bool> channel-loading: false;
+    in-out property <bool> offline-mode: false;
+    in-out property <bool> is-loading: true;
+    in-out property <bool> dock-folded: false;
+    in-out property <bool> ambient-mode: true;
+    in-out property <color> ambient-color: #e11d48;
+    in-out property <string> search-query: "";
+    in-out property <int> search-filter: 0; // 0 = Most Relevant, 1 = Latest First, 2 = Channels, 3 = Shorts
+    in-out property <int> active-downloads: 0;
+    in-out property <int> watched-count: 0;
+    in-out property <string> settings-status: "";
+
+    in property <[VideoCardData]> home-videos;
+    in property <[VideoCardData]> search-results;
+    in property <[ChannelCardData]> search-channels;
+    in property <ChannelProfileData> active-channel;
+    in property <[VideoCardData]> channel-videos;
+    in property <[PlaylistData]> playlists;
+    in property <[DownloadItemData]> downloads;
+
+    in property <VideoCardData> current-video;
+    in property <image> video-frame;
+    in property <bool> is-playing: false;
+    in property <bool> is-muted: false;
+    in-out property <bool> audio-only: false;
+    in property <float> playback-progress: 0.0;
+    in property <string> current-time-text: "0:00";
+    in property <string> duration-text: "0:00";
+    in property <string> selected-quality: "HD MP4";
+    in property <[StreamFormatData]> current-formats;
+    in property <string> selected-audio-label: "Original";
+    in property <[AudioTrackData]> current-audio-tracks;
+    in-out property <string> like-count-text: "";
+    in-out property <string> dislike-count-text: "";
+    in-out property <float> like-ratio: 0.92;
+    in-out property <int> user-vote: 0;
+    in-out property <string> comment-count-text: "";
+    in-out property <bool> comments-loading: false;
+    in property <[CommentData]> current-comments;
+
+    callback refresh-home();
+    callback search-requested(string);
+    callback search-filter-changed(int);
+    callback play-video(string);
+    callback open-channel(string);
+    callback toggle-play-pause();
+    callback toggle-mute();
+    callback toggle-audio-only();
+    callback toggle-like();
+    callback toggle-dislike();
+    callback toggle-ambient-mode();
+    callback seek-relative(int);
+    callback seek-ratio(float);
+    callback select-quality(int);
+    callback select-audio-track(int);
+    callback open-pip();
+    callback start-download(string);
+    callback pause-resume-download(string);
+    callback cancel-download(string);
+    callback create-playlist(string);
+    callback add-to-playlist(string);
+    callback open-playlist(string);
+    callback delete-playlist(string);
+    callback toggle-offline-mode();
+    callback theme-preset-changed(int);
+    callback vibrancy-mode-changed(string);
+    callback reset-algorithm-cache();
+    callback clear-media-cache();
+
+    property <int> grid-columns: root.width >= 1520px ? 5 : root.width >= 1180px ? 4 : root.width >= 860px ? 3 : 2;
+    property <length> last-scroll-y: 0px;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg-window;
+
+        FocusScope {
+            width: 100%;
+            height: 100%;
+
+            key-pressed(event) => {
+                if (event.text == " " || event.text == "k") && root.player-open {
+                    root.toggle-play-pause();
+                    return accept;
+                }
+                if event.text == "j" && root.player-open {
+                    root.seek-relative(-10);
+                    return accept;
+                }
+                if event.text == "l" && root.player-open {
+                    root.seek-relative(10);
+                    return accept;
+                }
+                if event.text == "m" && root.player-open {
+                    root.toggle-mute();
+                    return accept;
+                }
+                if event.text == "p" && root.player-open {
+                    root.open-pip();
+                    return accept;
+                }
+                if event.text == "1" { root.player-open = false; root.channel-open = false; root.offline-mode = false; root.active-tab = 0; root.dock-folded = false; return accept; }
+                if event.text == "2" { root.player-open = false; root.channel-open = false; root.active-tab = 1; root.dock-folded = false; return accept; }
+                if event.text == "3" { root.player-open = false; root.channel-open = false; root.active-tab = 2; root.dock-folded = false; return accept; }
+                if event.text == "4" { root.player-open = false; root.channel-open = false; root.active-tab = 3; root.dock-folded = false; return accept; }
+                if event.text == "5" { root.player-open = false; root.channel-open = false; root.active-tab = 4; root.dock-folded = false; return accept; }
+                if event.text == Key.Escape {
+                    if (root.player-open) { root.player-open = false; return accept; }
+                    if (root.channel-open) { root.channel-open = false; return accept; }
+                }
+                reject
+            }
+        }
+
+        main-scroll := Flickable {
+            x: 24px;
+            y: 16px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+            viewport-height: content-column.preferred-height;
+            viewport-width: self.width;
+
+            flicked => {
+                if (self.viewport-y < root.last-scroll-y - 10px && self.viewport-y < -36px) {
+                    root.dock-folded = true;
+                } else if (self.viewport-y > root.last-scroll-y + 10px || self.viewport-y > -16px) {
+                    root.dock-folded = false;
+                }
+                root.last-scroll-y = self.viewport-y;
+            }
+
+            content-column := VerticalLayout {
+                width: main-scroll.width;
+                spacing: 16px;
+                padding-bottom: 100px;
+
+                if root.player-open: VideoPlayerView {
+                    current-video: root.current-video;
+                    video-frame: root.video-frame;
+                    is-playing: root.is-playing;
+                    is-muted: root.is-muted;
+                    audio-only: root.audio-only;
+                    ambient-mode: root.ambient-mode;
+                    ambient-color: root.ambient-color;
+                    progress: root.playback-progress;
+                    current-time-text: root.current-time-text;
+                    duration-text: root.duration-text;
+                    selected-quality: root.selected-quality;
+                    formats: root.current-formats;
+                    selected-audio-label: root.selected-audio-label;
+                    audio-tracks: root.current-audio-tracks;
+                    like-count-text: root.like-count-text;
+                    dislike-count-text: root.dislike-count-text;
+                    like-ratio: root.like-ratio;
+                    user-vote: root.user-vote;
+                    comment-count-text: root.comment-count-text;
+                    comments-loading: root.comments-loading;
+                    comments: root.current-comments;
+
+                    toggle-play => { root.toggle-play-pause(); }
+                    toggle-mute => { root.toggle-mute(); }
+                    toggle-audio-only => { root.toggle-audio-only(); }
+                    toggle-like => { root.toggle-like(); }
+                    toggle-dislike => { root.toggle-dislike(); }
+                    seek-relative(s) => { root.seek-relative(s); }
+                    seek-ratio(r) => { root.seek-ratio(r); }
+                    select-quality(itag) => { root.select-quality(itag); }
+                    select-audio-track(idx) => { root.select-audio-track(idx); }
+                    open-pip => { root.open-pip(); }
+                    close-player => { root.player-open = false; }
+                    download-current => { root.start-download(root.current-video.id); }
+                    open-channel(ch) => {
+                        root.player-open = false;
+                        root.open-channel(ch);
+                    }
+                }
+
+                if !root.player-open && root.channel-open: ChannelView {
+                    channel: root.active-channel;
+                    videos: root.channel-videos;
+                    is-loading: root.channel-loading;
+                    columns: root.grid-columns;
+                    close-channel => { root.channel-open = false; }
+                    play-video(id) => { root.play-video(id); }
+                    download-video(id) => { root.start-download(id); }
+                    add-to-playlist(id) => { root.add-to-playlist(id); }
+                }
+
+                if !root.player-open && !root.channel-open && root.active-tab == 0: DynamicVideoGrid {
+                    items: root.home-videos;
+                    columns: root.grid-columns;
+                    is-loading: root.is-loading;
+                    empty-message: root.offline-mode ? "No offline videos downloaded yet." : "Unable to load feed. Try searching from the dock.";
+                    play-video(id) => { root.play-video(id); }
+                    download-video(id) => { root.start-download(id); }
+                    add-to-playlist(id) => { root.add-to-playlist(id); }
+                    open-channel(ch) => { root.open-channel(ch); }
+                }
+
+                if !root.player-open && !root.channel-open && root.active-tab == 1: VerticalLayout {
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        height: 42px;
+
+                        LineEdit {
+                            placeholder-text: "Search YouTube directly...";
+                            text <=> root.search-query;
+                            horizontal-stretch: 1;
+                            accepted(q) => {
+                                root.search-requested(q);
+                            }
+                        }
+
+                        Rectangle {
+                            width: 96px;
+                            height: 42px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.accent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.search-requested(root.search-query);
+                                }
+                            }
+                            Text {
+                                text: "Search";
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Real YouTube Search Filter Tabs
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        for flt[idx] in ["Most Relevant", "Latest First", "Channels", "Shorts"]: Rectangle {
+                            height: 32px;
+                            min-width: 104px;
+                            border-radius: Theme.radius-sm;
+                            background: root.search-filter == idx ? Theme.accent : Theme.surface-glass;
+                            border-width: 1px;
+                            border-color: root.search-filter == idx ? Theme.accent : Theme.border-hairline;
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.search-filter = idx;
+                                    root.search-filter-changed(idx);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: center;
+                                Text {
+                                    text: flt;
+                                    color: root.search-filter == idx ? #ffffff : Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.search-filter == 2: VerticalLayout {
+                        spacing: 10px;
+
+                        if !root.is-loading && root.search-channels.length == 0: Text {
+                            text: "Search any YouTube channel name above.";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                        }
+
+                        for ch in root.search-channels: Rectangle {
+                            height: 82px;
+                            border-radius: Theme.radius-md;
+                            background: ch-row-ta.has-hover ? #ffffff14 : Theme.surface-glass;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            ch-row-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.open-channel(ch.id != "" ? ch.id : ch.name);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding: 14px;
+                                spacing: 14px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 54px;
+                                    height: 54px;
+                                    border-radius: 27px;
+                                    background: #ffffff14;
+                                    clip: true;
+
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: ch.avatar;
+                                        image-fit: cover;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: ch.name;
+                                        color: Theme.text-primary;
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: ch.handle + (ch.handle != "" && ch.subscribers != "" ? " · " : "") + ch.subscribers;
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+                                    if ch.description != "": Text {
+                                        text: ch.description;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.search-filter != 2: DynamicVideoGrid {
+                        items: root.search-results;
+                        columns: root.grid-columns;
+                        is-loading: root.is-loading;
+                        empty-message: "Search any YouTube video, channel, or Short above.";
+                        play-video(id) => { root.play-video(id); }
+                        download-video(id) => { root.start-download(id); }
+                        add-to-playlist(id) => { root.add-to-playlist(id); }
+                        open-channel(ch) => { root.open-channel(ch); }
+                    }
+                }
+
+                if !root.player-open && !root.channel-open && root.active-tab == 2: PlaylistManagerView {
+                    playlists: root.playlists;
+                    create-playlist(name) => { root.create-playlist(name); }
+                    open-playlist(id) => { root.open-playlist(id); }
+                    delete-playlist(id) => { root.delete-playlist(id); }
+                }
+
+                if !root.player-open && !root.channel-open && root.active-tab == 3: DownloadManagerView {
+                    downloads: root.downloads;
+                    pause-resume(id) => { root.pause-resume-download(id); }
+                    cancel-download(id) => { root.cancel-download(id); }
+                    play-offline(vid) => { root.play-video(vid); }
+                }
+
+                if !root.player-open && !root.channel-open && root.active-tab == 4: SettingsView {
+                    ambient-mode: root.ambient-mode;
+                    watched-count: root.watched-count;
+                    status-message: root.settings-status;
+
+                    select-preset(idx) => {
+                        Theme.preset-index = idx;
+                        root.theme-preset-changed(idx);
+                    }
+                    set-vibrancy(mode) => {
+                        Theme.vibrancy-mode = mode;
+                        root.vibrancy-mode-changed(mode);
+                    }
+                    toggle-ambient-mode => {
+                        root.toggle-ambient-mode();
+                    }
+                    reset-algorithm-cache => {
+                        root.reset-algorithm-cache();
+                    }
+                    clear-media-cache => {
+                        root.clear-media-cache();
+                    }
+                }
+            }
+        }
+
+        FloatingDock {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 18px;
+            active-tab: root.active-tab;
+            folded <=> root.dock-folded;
+            offline-mode: root.offline-mode;
+            active-downloads: root.active-downloads;
+
+            tab-selected(idx) => {
+                root.player-open = false;
+                root.channel-open = false;
+                if (idx == 0) {
+                    root.offline-mode = false;
+                }
+                root.active-tab = idx;
+                root.dock-folded = false;
+                main-scroll.viewport-y = 0px;
+                root.last-scroll-y = 0px;
+            }
+            toggle-offline => {
+                root.player-open = false;
+                root.channel-open = false;
+                root.toggle-offline-mode();
+                if (!root.offline-mode) {
+                    root.active-tab = 0;
+                }
+                root.dock-folded = false;
+            }
+        }
+    }
+}

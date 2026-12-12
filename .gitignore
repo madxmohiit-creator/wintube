@@ -1,0 +1,55 @@
+# Rust / Cargo build outputs & artifacts
+target/
+wintube/target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+*.lib
+*.rlib
+*.so
+*.dylib
+
+# Node / Web preview dependencies & builds
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local AI Studio workspace files
+.aistudio/
+
+# Local media downloads, caches & databases
+*.mp4
+*.m4a
+*.webm
+*.part
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml

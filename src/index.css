@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --at-bg: #090b10;
+    --at-surface: rgba(20, 24, 34, 0.72);
+    --at-surface-solid: #141822;
+    --at-surface-elevated: rgba(28, 34, 48, 0.78);
+    --at-border: rgba(255, 255, 255, 0.08);
+    --at-accent: #e50914;
+    --at-accent-soft: rgba(229, 9, 20, 0.16);
+    --at-accent-text: #ff4d57;
+    --at-blur: 20px;
+    --at-glass-opacity: 0.72;
+  }
+
+  html,
+  body {
+    font-family: var(--font-body);
+    background-color: var(--at-bg);
+    color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background-color: var(--at-surface);
+  backdrop-filter: blur(var(--at-blur)) saturate(145%);
+  -webkit-backdrop-filter: blur(var(--at-blur)) saturate(145%);
+  border: 1px solid var(--at-border);
+}
+
+.glass-dock {
+  background-color: color-mix(in srgb, var(--at-surface-solid) 76%, transparent);
+  backdrop-filter: blur(calc(var(--at-blur) + 6px)) saturate(170%);
+  -webkit-backdrop-filter: blur(calc(var(--at-blur) + 6px)) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 20px 44px -12px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Refined horizontal rail scrollbars */
+.rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.rail-scroll::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.rail-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.rail-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+.rail-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

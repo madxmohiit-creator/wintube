@@ -1,0 +1,141 @@
+import { Theme } from "../theme.slint";
+import { DownloadItemData } from "../types.slint";
+
+export component DownloadManagerView inherits VerticalLayout {
+    in property <[DownloadItemData]> downloads;
+    callback pause-resume(string);
+    callback cancel-download(string);
+    callback play-offline(string);
+
+    spacing: 18px;
+
+    Text {
+        text: "Download Manager & Offline Library";
+        color: Theme.text-primary;
+        font-size: 24px;
+        font-weight: 700;
+    }
+
+    if root.downloads.length == 0: Rectangle {
+        height: 160px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+
+        Text {
+            text: "No downloads queued yet. Click Download on any video to save it for offline viewing.";
+            color: Theme.text-secondary;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    for item in root.downloads: Rectangle {
+        height: 92px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-glass;
+        border-width: 1px;
+        border-color: Theme.border-hairline;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: item.title;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: item.channel + " · " + item.quality + " " + item.format + " · " + item.size-text + " · " + item.status;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if item.status == "completed": Rectangle {
+                        width: 108px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: Theme.accent;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.play-offline(item.video-id); }
+                        }
+                        Text {
+                            text: "Play Offline";
+                            color: #ffffff;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if item.status != "completed": Rectangle {
+                        width: 82px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: #ffffff18;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pause-resume(item.id); }
+                        }
+                        Text {
+                            text: item.status == "paused" ? "Resume" : "Pause";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 72px;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: #ffffff0e;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.cancel-download(item.id); }
+                        }
+                        Text {
+                            text: "Remove";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 5px;
+                border-radius: 3px;
+                background: #ffffff1a;
+
+                Rectangle {
+                    width: parent.width * clamp(item.progress, 0.0, 1.0);
+                    height: 100%;
+                    border-radius: 3px;
+                    background: item.status == "completed" ? #10b981 : Theme.accent;
+                    animate width { duration: 180ms; }
+                }
+            }
+        }
+    }
+}
