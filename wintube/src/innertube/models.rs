@@ -40,6 +40,34 @@ pub struct AudioTrackOption {
     pub url: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct CaptionTrack {
+    pub label: String,
+    pub language: String,
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptionCue {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SponsorSegment {
+    pub category: String,
+    pub start_secs: f64,
+    pub end_secs: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoChapter {
+    pub title: String,
+    pub start_secs: u64,
+    pub time_text: String,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct PlayerManifest {
@@ -51,6 +79,7 @@ pub struct PlayerManifest {
     pub playback_tracking_url: Option<String>,
     pub formats: Vec<StreamFormat>,
     pub audio_tracks: Vec<AudioTrackOption>,
+    pub caption_tracks: Vec<CaptionTrack>,
 }
 
 #[derive(Debug, Clone, Default)]

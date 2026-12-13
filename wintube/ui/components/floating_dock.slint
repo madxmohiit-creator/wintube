@@ -74,17 +74,19 @@ component DockTabLabel inherits HorizontalLayout {
     in property <int> icon-id;
     in property <string> label;
     in property <bool> active;
+    in property <length> icon-size: 16px;
+    in property <length> label-size: 13px;
 
     width: 100%;
     height: 100%;
-    spacing: 7px;
+    spacing: root.label-size < 12px ? 5px : 7px;
     alignment: center;
 
     VerticalLayout {
         alignment: center;
         NavIcon {
             icon-id: root.icon-id;
-            icon-size: 16px;
+            icon-size: root.icon-size;
             icon-color: root.active ? Theme.accent : Theme.text-secondary;
         }
     }
@@ -92,7 +94,7 @@ component DockTabLabel inherits HorizontalLayout {
     Text {
         text: root.label;
         color: root.active ? Theme.text-primary : Theme.text-secondary;
-        font-size: 13px;
+        font-size: root.label-size;
         font-weight: root.active ? 700 : 500;
         vertical-alignment: center;
         animate color { duration: 240ms; easing: ease-out; }
@@ -103,9 +105,18 @@ export component FloatingDock inherits Rectangle {
     in-out property <int> active-tab: 0;
     in-out property <bool> folded: false;
     in property <int> active-downloads: 0;
+    in property <length> dock-width: 632px;
+    in property <length> dock-height: 58px;
 
     callback tab-selected(int);
     callback expand-requested();
+
+    property <length> clamped-width: Math.max(440px, Math.min(960px, root.dock-width));
+    property <length> clamped-height: Math.max(44px, Math.min(84px, root.dock-height));
+    property <length> track-width: Math.max(420px, root.clamped-width - 16px);
+    property <length> track-height: Math.max(30px, root.clamped-height - 14px);
+    property <length> tab-icon-size: Math.max(14px, Math.min(20px, root.clamped-height * 0.28));
+    property <length> tab-label-size: root.clamped-width < 520px ? 11.5px : (root.clamped-width >= 780px ? 14px : 13px);
 
     // Telegram X / iOS Liquid-Glass Slide-to-Select drag state across the 5 navigation tabs
     // (works seamlessly from BOTH folded circular icon AND expanded dock bar!)
@@ -116,9 +127,9 @@ export component FloatingDock inherits Rectangle {
     property <int> slide-tab: 0;
     property <int> highlighted-tab: root.is-sliding ? root.slide-tab : root.active-tab;
 
-    width: root.folded ? 58px : 632px;
-    height: 58px;
-    border-radius: 29px;
+    width: root.folded ? root.clamped-height : root.clamped-width;
+    height: root.clamped-height;
+    border-radius: root.clamped-height / 2;
     background: Theme.dock-glass;
     backdrop-blur: 20px;
     border-width: 1px;
@@ -128,14 +139,15 @@ export component FloatingDock inherits Rectangle {
     drop-shadow-color: #00000095;
     drop-shadow-offset-y: 10px;
 
-    animate width { duration: 360ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate width { duration: 320ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate height { duration: 220ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     animate border-color { duration: 280ms; easing: ease-out; }
 
     // Subtle frosted glass top rim highlight
     Rectangle {
         width: 100%;
         height: 100%;
-        border-radius: 29px;
+        border-radius: root.clamped-height / 2;
         background: @linear-gradient(180deg, #ffffff1c 0%, #ffffff05 38%, transparent 100%);
     }
 
@@ -149,7 +161,7 @@ export component FloatingDock inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             icon-id: root.active-tab;
-            icon-size: 22px;
+            icon-size: Math.max(18px, Math.min(28px, root.clamped-height * 0.38));
             icon-color: Theme.accent;
         }
     }
@@ -165,20 +177,20 @@ export component FloatingDock inherits Rectangle {
 
         // 5-Tab iOS Slide-to-Select Track (tap OR hold-and-slide across tabs!)
         tabs-strip := Rectangle {
-            width: 615px;
-            height: 44px;
-            border-radius: 22px;
+            width: root.track-width;
+            height: root.track-height;
+            border-radius: root.track-height / 2;
             background: transparent;
 
-            property <length> slot-width: 123px;
+            property <length> slot-width: root.track-width / 5;
 
             // Smooth gliding Liquid-Glass Selection Capsule
             Rectangle {
                 x: Math.max(0, Math.min(4, root.highlighted-tab)) * tabs-strip.slot-width;
                 y: 0px;
                 width: tabs-strip.slot-width;
-                height: 44px;
-                border-radius: 22px;
+                height: root.track-height;
+                border-radius: root.track-height / 2;
                 background: Theme.accent-soft;
                 border-width: 1px;
                 border-color: root.is-sliding ? #ffffff70 : Theme.accent;
@@ -203,6 +215,8 @@ export component FloatingDock inherits Rectangle {
                         icon-id: 0;
                         label: "Home";
                         active: root.highlighted-tab == 0;
+                        icon-size: root.tab-icon-size;
+                        label-size: root.tab-label-size;
                     }
                 }
                 Rectangle {
@@ -213,6 +227,8 @@ export component FloatingDock inherits Rectangle {
                         icon-id: 1;
                         label: "Search";
                         active: root.highlighted-tab == 1;
+                        icon-size: root.tab-icon-size;
+                        label-size: root.tab-label-size;
                     }
                 }
                 Rectangle {
@@ -223,6 +239,8 @@ export component FloatingDock inherits Rectangle {
                         icon-id: 2;
                         label: "Playlists";
                         active: root.highlighted-tab == 2;
+                        icon-size: root.tab-icon-size;
+                        label-size: root.tab-label-size;
                     }
                 }
                 Rectangle {
@@ -231,8 +249,12 @@ export component FloatingDock inherits Rectangle {
                     background: transparent;
                     DockTabLabel {
                         icon-id: 3;
-                        label: root.active-downloads > 0 ? "Downloads (" + root.active-downloads + ")" : "Downloads";
+                        label: root.active-downloads > 0
+                            ? (root.clamped-width < 520px ? "DL (" + root.active-downloads + ")" : "Downloads (" + root.active-downloads + ")")
+                            : (root.clamped-width < 480px ? "DL" : "Downloads");
                         active: root.highlighted-tab == 3;
+                        icon-size: root.tab-icon-size;
+                        label-size: root.tab-label-size;
                     }
                 }
                 Rectangle {
@@ -243,6 +265,8 @@ export component FloatingDock inherits Rectangle {
                         icon-id: 4;
                         label: "Settings";
                         active: root.highlighted-tab == 4;
+                        icon-size: root.tab-icon-size;
+                        label-size: root.tab-label-size;
                     }
                 }
             }
@@ -277,7 +301,7 @@ export component FloatingDock inherits Rectangle {
     }
 
     // Persistent Folded Hold -> Expand -> Slide -> Release TouchArea
-    // Kept outside `if root.folded` so pointer capture survives the 58px -> 632px expansion!
+    // Kept outside `if root.folded` so pointer capture survives expansion!
     fold-slide-ta := TouchArea {
         x: 0px;
         y: 0px;
@@ -315,7 +339,7 @@ export component FloatingDock inherits Rectangle {
                     root.fold-did-slide = true;
                 }
                 if (root.fold-did-slide) {
-                    root.slide-tab = Math.floor(Math.clamp(((self.mouse-x - 8px) / 615px) * 5.0, 0.0, 4.99));
+                    root.slide-tab = Math.floor(Math.clamp(((self.mouse-x - 8px) / Math.max(1px, root.track-width)) * 5.0, 0.0, 4.99));
                 }
             }
         }

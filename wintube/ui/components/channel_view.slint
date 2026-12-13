@@ -6,15 +6,18 @@ export component ChannelView inherits VerticalLayout {
     in property <ChannelProfileData> channel;
     in property <[VideoCardData]> videos;
     in property <bool> is-loading: false;
+    in property <bool> is-subscribed: false;
     in property <int> columns: 4;
 
     callback close-channel();
+    callback toggle-subscribe();
     callback play-video(string);
     callback download-hold-start(string, length, length, length);
     callback download-hold-move(length, length);
     callback download-hold-end(length, length);
     callback download-hold-cancel();
     callback add-to-playlist(string);
+    callback add-to-queue(string);
 
     spacing: 20px;
 
@@ -126,6 +129,36 @@ export component ChannelView inherits VerticalLayout {
                         overflow: elide;
                     }
                 }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 132px;
+                        height: 38px;
+                        border-radius: 19px;
+                        background: root.is-subscribed ? #ffffff18 : (sub-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent);
+                        border-width: 1px;
+                        border-color: root.is-subscribed ? Theme.border-strong : Theme.accent;
+
+                        animate background { duration: 150ms; }
+
+                        sub-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-subscribe(); }
+                        }
+
+                        Text {
+                            text: root.is-subscribed ? "✓ Subscribed" : "+ Subscribe";
+                            color: #ffffff;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
         }
     }
@@ -148,5 +181,6 @@ export component ChannelView inherits VerticalLayout {
         download-hold-end(cx, cy) => { root.download-hold-end(cx, cy); }
         download-hold-cancel => { root.download-hold-cancel(); }
         add-to-playlist(id) => { root.add-to-playlist(id); }
+        add-to-queue(id) => { root.add-to-queue(id); }
     }
 }

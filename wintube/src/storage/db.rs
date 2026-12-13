@@ -44,8 +44,23 @@ pub struct WatchHistoryEntry {
     pub video_id: String,
     pub title: String,
     pub channel: String,
+    #[serde(default)]
+    pub duration: String,
+    #[serde(default)]
+    pub thumbnail_url: String,
     pub watch_count: u32,
     pub last_watched_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredSubscription {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub avatar_url: String,
+    pub subscribed_at: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -53,6 +68,12 @@ struct StoreData {
     playlists: Vec<PlaylistRecord>,
     downloads: Vec<StoredDownload>,
     watch_history: Vec<WatchHistoryEntry>,
+    #[serde(default)]
+    search_history: Vec<String>,
+    #[serde(default)]
+    subscriptions: Vec<StoredSubscription>,
+    #[serde(default)]
+    resume_positions: HashMap<String, u64>,
     settings: HashMap<String, String>,
 }
 
@@ -216,12 +237,25 @@ impl Database {
         self.persist_locked(&g)
     }
 
-    pub fn record_watch(&self, video_id: &str, title: &str, channel: &str) -> Result<()> {
+    pub fn record_watch(
+        &self,
+        video_id: &str,
+        title: &str,
+        channel: &str,
+        duration: &str,
+        thumbnail_url: &str,
+    ) -> Result<()> {
         let now = now_secs();
         let mut g = self.state.lock();
         if let Some(existing) = g.watch_history.iter_mut().find(|h| h.video_id == video_id) {
             existing.title = title.to_string();
             existing.channel = channel.to_string();
+            if !duration.is_empty() {
+                existing.duration = duration.to_string();
+            }
+            if !thumbnail_url.is_empty() {
+                existing.thumbnail_url = thumbnail_url.to_string();
+            }
             existing.watch_count = existing.watch_count.saturating_add(1);
             existing.last_watched_at = now;
         } else {
@@ -229,6 +263,12 @@ impl Database {
                 video_id: video_id.to_string(),
                 title: title.to_string(),
                 channel: channel.to_string(),
+                duration: duration.to_string(),
+                thumbnail_url: if thumbnail_url.is_empty() {
+                    format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+                } else {
+                    thumbnail_url.to_string()
+                },
                 watch_count: 1,
                 last_watched_at: now,
             });
@@ -265,5 +305,129 @@ impl Database {
 
     pub fn watch_history_count(&self) -> Result<usize> {
         Ok(self.state.lock().watch_history.len())
+    }
+
+    // ---- Search History ----
+    pub fn record_search(&self, query: &str) -> Result<()> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let mut g = self.state.lock();
+        g.search_history
+            .retain(|q| !q.eq_ignore_ascii_case(trimmed));
+        g.search_history.insert(0, trimmed.to_string());
+        g.search_history.truncate(16);
+        self.persist_locked(&g)
+    }
+
+    pub fn list_search_history(&self, limit: usize) -> Vec<String> {
+        self.state
+            .lock()
+            .search_history
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn remove_search_history(&self, query: &str) -> Result<()> {
+        let mut g = self.state.lock();
+        g.search_history.retain(|q| !q.eq_ignore_ascii_case(query));
+        self.persist_locked(&g)
+    }
+
+    pub fn clear_search_history(&self) -> Result<()> {
+        let mut g = self.state.lock();
+        g.search_history.clear();
+        self.persist_locked(&g)
+    }
+
+    // ---- Local Offline Subscriptions ----
+    pub fn toggle_subscription(
+        &self,
+        id: &str,
+        name: &str,
+        handle: &str,
+        avatar_url: &str,
+    ) -> Result<bool> {
+        let key_name = name.trim();
+        if key_name.is_empty() && id.trim().is_empty() {
+            return Ok(false);
+        }
+        let mut g = self.state.lock();
+        if let Some(pos) = g.subscriptions.iter().position(|s| {
+            (!id.is_empty() && s.id == id) || (!key_name.is_empty() && s.name.eq_ignore_ascii_case(key_name))
+        }) {
+            g.subscriptions.remove(pos);
+            self.persist_locked(&g)?;
+            return Ok(false);
+        }
+
+        g.subscriptions.insert(
+            0,
+            StoredSubscription {
+                id: id.to_string(),
+                name: if key_name.is_empty() {
+                    id.to_string()
+                } else {
+                    key_name.to_string()
+                },
+                handle: handle.to_string(),
+                avatar_url: avatar_url.to_string(),
+                subscribed_at: now_secs(),
+            },
+        );
+        self.persist_locked(&g)?;
+        Ok(true)
+    }
+
+    pub fn is_subscribed(&self, id: &str, name: &str) -> bool {
+        let g = self.state.lock();
+        g.subscriptions.iter().any(|s| {
+            (!id.is_empty() && s.id == id)
+                || (!name.is_empty() && s.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    pub fn list_subscriptions(&self) -> Vec<StoredSubscription> {
+        self.state.lock().subscriptions.clone()
+    }
+
+    // ---- Resume Playback Positions ----
+    pub fn save_resume_position(&self, video_id: &str, secs: u64) -> Result<()> {
+        if video_id.is_empty() {
+            return Ok(());
+        }
+        let mut g = self.state.lock();
+        if secs < 5 {
+            g.resume_positions.remove(video_id);
+        } else {
+            g.resume_positions.insert(video_id.to_string(), secs);
+            if g.resume_positions.len() > 250 {
+                if let Some(first_key) = g.resume_positions.keys().next().cloned() {
+                    g.resume_positions.remove(&first_key);
+                }
+            }
+        }
+        self.persist_locked(&g)
+    }
+
+    pub fn get_resume_position(&self, video_id: &str) -> Option<u64> {
+        self.state.lock().resume_positions.get(video_id).copied()
+    }
+
+    pub fn clear_resume_position(&self, video_id: &str) -> Result<()> {
+        let mut g = self.state.lock();
+        if g.resume_positions.remove(video_id).is_some() {
+            self.persist_locked(&g)?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_all_resume_positions(&self) -> Result<()> {
+        let mut g = self.state.lock();
+        g.resume_positions.clear();
+        self.persist_locked(&g)
     }
 }

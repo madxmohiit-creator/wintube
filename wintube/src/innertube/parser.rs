@@ -629,3 +629,121 @@ fn extract_m3u8_attr(line: &str, key: &str) -> String {
     let rest = &line[start..];
     rest.find('"').map(|e| rest[..e].to_string()).unwrap_or_default()
 }
+
+pub fn parse_duration_to_secs(text: &str) -> u64 {
+    let parts: Vec<u64> = text
+        .trim()
+        .split(':')
+        .filter_map(|p| p.trim().parse::<u64>().ok())
+        .collect();
+    match parts.as_slice() {
+        [m, s] => m.saturating_mul(60).saturating_add(*s),
+        [h, m, s] => h
+            .saturating_mul(3600)
+            .saturating_add(m.saturating_mul(60))
+            .saturating_add(*s),
+        _ => 0,
+    }
+}
+
+/// Parses clickable chapters / timestamps from a YouTube video description (`0:00 Intro`, `02:15 - Topic`, etc.).
+pub fn parse_description_chapters(
+    description: &str,
+    total_secs: u64,
+) -> Vec<super::models::VideoChapter> {
+    let mut out = Vec::new();
+    let mut seen_secs = HashSet::new();
+
+    for raw_line in description.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut found: Option<(u64, String, String)> = None;
+        for token in line.split_whitespace() {
+            let cleaned = token.trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '[' | ']' | '-' | '–' | '—' | '|' | ',' | '.')
+            });
+            if !cleaned.contains(':') {
+                continue;
+            }
+            let pieces: Vec<&str> = cleaned.split(':').collect();
+            if pieces.len() != 2 && pieces.len() != 3 {
+                continue;
+            }
+            if !pieces.iter().all(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit())) {
+                continue;
+            }
+            let secs = parse_duration_to_secs(cleaned);
+            if total_secs > 10 && secs >= total_secs {
+                continue;
+            }
+            let title_part = line
+                .replacen(token, "", 1)
+                .trim()
+                .trim_start_matches(|c: char| matches!(c, '-' | '–' | '—' | ':' | '|' | '•' | ' '))
+                .trim()
+                .to_string();
+            let title = if title_part.is_empty() {
+                format!("Jump to {}", format_seconds(secs))
+            } else {
+                title_part.chars().take(64).collect()
+            };
+            found = Some((secs, format_seconds(secs), title));
+            break;
+        }
+
+        if let Some((secs, time_text, title)) = found {
+            if seen_secs.insert(secs) {
+                out.push(super::models::VideoChapter {
+                    title,
+                    start_secs: secs,
+                    time_text,
+                });
+            }
+        }
+    }
+
+    out.sort_by_key(|c| c.start_secs);
+    out.truncate(32);
+    out
+}
+
+pub fn extract_caption_tracks(response: &Value) -> Vec<super::models::CaptionTrack> {
+    let mut out = Vec::new();
+    let Some(arr) = response["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
+        .as_array()
+    else {
+        return out;
+    };
+    for tr in arr {
+        let Some(base_url) = tr["baseUrl"].as_str() else {
+            continue;
+        };
+        if base_url.is_empty() {
+            continue;
+        }
+        let lang = tr["languageCode"].as_str().unwrap_or("en").to_string();
+        let label = {
+            let n = read_text(&tr["name"]);
+            if n.is_empty() {
+                lang.clone()
+            } else {
+                n
+            }
+        };
+        out.push(super::models::CaptionTrack {
+            label,
+            language: lang,
+            base_url: normalize_https_url(base_url),
+        });
+    }
+    // Prefer English non-ASR first
+    out.sort_by_key(|t| {
+        let is_en = t.language.to_lowercase().starts_with("en");
+        let is_auto = t.label.to_lowercase().contains("auto");
+        (if is_en { 0 } else { 1 }, if is_auto { 1 } else { 0 })
+    });
+    out
+}
+

@@ -9,9 +9,10 @@ component VideoTile inherits Rectangle {
     callback download-hold-end(length, length);
     callback download-hold-cancel();
     callback add-to-playlist(string);
+    callback add-to-queue(string);
     callback open-channel(string);
 
-    property <bool> is-hovered: card-ta.has-hover || ch-ta.has-hover || pl-btn.has-hover || dl-btn.has-hover;
+    property <bool> is-hovered: card-ta.has-hover || ch-ta.has-hover || q-btn.has-hover || pl-btn.has-hover || dl-btn.has-hover;
 
     min-width: 240px;
     height: 280px;
@@ -128,7 +129,30 @@ component VideoTile inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 5px;
+
+                    Rectangle {
+                        width: 28px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: q-btn.has-hover ? Theme.accent-soft : #ffffff12;
+                        border-width: q-btn.has-hover ? 1px : 0px;
+                        border-color: Theme.accent;
+                        q-btn := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.add-to-queue(root.item.id); }
+                        }
+                        Text {
+                            text: "+Q";
+                            color: q-btn.has-hover ? Theme.accent : Theme.text-primary;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
 
                     Rectangle {
                         width: 26px;
@@ -199,6 +223,241 @@ component VideoTile inherits Rectangle {
     }
 }
 
+component ShimmerBox inherits Rectangle {
+    in property <float> phase: 0.0;
+    in property <color> base-color: #ffffff10;
+    in property <color> highlight-color: #ffffff24;
+
+    property <float> pulse: 1.0 - Math.abs(root.phase * 2.0 - 1.0);
+
+    background: root.base-color;
+    clip: true;
+
+    Rectangle {
+        x: -parent.width * 0.75 + root.phase * (parent.width * 2.5);
+        y: 0px;
+        width: parent.width * 0.75;
+        height: 100%;
+        background: @linear-gradient(105deg, transparent 0%, root.highlight-color 50%, transparent 100%);
+        opacity: 0.55 + 0.45 * root.pulse;
+    }
+}
+
+component SkeletonTile inherits Rectangle {
+    in property <int> delay-ms: 0;
+
+    property <float> phase: Math.mod(animation-tick() + root.delay-ms * 1ms, 1500ms) / 1500ms;
+    property <float> pulse: 1.0 - Math.abs(root.phase * 2.0 - 1.0);
+
+    height: 280px;
+    y: 5px;
+    border-radius: 16px;
+    background: Theme.surface-glass;
+    border-width: 1px;
+    border-color: Theme.border-hairline;
+    clip: true;
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // 16:9 Thumbnail Shimmer Placeholder
+        Rectangle {
+            height: 174px;
+            background: #101522;
+            clip: true;
+
+            Rectangle {
+                x: -parent.width * 0.7 + root.phase * (parent.width * 2.4);
+                y: 0px;
+                width: parent.width * 0.7;
+                height: 100%;
+                background: @linear-gradient(108deg, transparent 0%, #ffffff10 35%, #ffffff22 50%, #ffffff10 65%, transparent 100%);
+            }
+
+            // Duration badge skeleton
+            Rectangle {
+                x: parent.width - self.width - 10px;
+                y: parent.height - self.height - 10px;
+                width: 48px;
+                height: 20px;
+                border-radius: 6px;
+                background: #ffffff14;
+                opacity: 0.5 + 0.35 * root.pulse;
+            }
+        }
+
+        // Metadata Shimmer Lines
+        VerticalLayout {
+            padding: 13px;
+            spacing: 8px;
+            vertical-stretch: 1;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: 7px;
+
+                Rectangle {
+                    height: 14px;
+                    background: transparent;
+                    ShimmerBox {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * 0.92;
+                        height: 100%;
+                        border-radius: 6px;
+                        phase: root.phase;
+                    }
+                }
+
+                Rectangle {
+                    height: 14px;
+                    background: transparent;
+                    ShimmerBox {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * 0.64;
+                        height: 100%;
+                        border-radius: 6px;
+                        phase: root.phase;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 26px;
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        ShimmerBox {
+                            width: 18px;
+                            height: 18px;
+                            border-radius: 9px;
+                            phase: root.phase;
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        background: transparent;
+                        ShimmerBox {
+                            x: 0px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width * 0.72;
+                            height: 11px;
+                            border-radius: 5px;
+                            phase: root.phase;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    ShimmerBox {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: 6px;
+                        phase: root.phase;
+                        base-color: #ffffff0c;
+                    }
+
+                    ShimmerBox {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: 6px;
+                        phase: root.phase;
+                        base-color: #ffffff0c;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SkeletonChannelRow inherits Rectangle {
+    in property <int> delay-ms: 0;
+
+    property <float> phase: Math.mod(animation-tick() + root.delay-ms * 1ms, 1500ms) / 1500ms;
+
+    height: 82px;
+    border-radius: Theme.radius-md;
+    background: Theme.surface-glass;
+    border-width: 1px;
+    border-color: Theme.border-hairline;
+    clip: true;
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding: 14px;
+        spacing: 14px;
+        alignment: start;
+
+        ShimmerBox {
+            width: 54px;
+            height: 54px;
+            border-radius: 27px;
+            phase: root.phase;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            alignment: center;
+
+            Rectangle {
+                height: 15px;
+                background: transparent;
+                ShimmerBox {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * 0.34;
+                    height: 100%;
+                    border-radius: 6px;
+                    phase: root.phase;
+                }
+            }
+
+            Rectangle {
+                height: 11px;
+                background: transparent;
+                ShimmerBox {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * 0.22;
+                    height: 100%;
+                    border-radius: 5px;
+                    phase: root.phase;
+                }
+            }
+
+            Rectangle {
+                height: 10px;
+                background: transparent;
+                ShimmerBox {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * 0.58;
+                    height: 100%;
+                    border-radius: 5px;
+                    phase: root.phase;
+                    base-color: #ffffff0a;
+                }
+            }
+        }
+    }
+}
+
 export component DynamicVideoGrid inherits VerticalLayout {
     in property <[VideoCardData]> items;
     in property <bool> is-loading: false;
@@ -213,23 +472,30 @@ export component DynamicVideoGrid inherits VerticalLayout {
     callback download-hold-end(length, length);
     callback download-hold-cancel();
     callback add-to-playlist(string);
+    callback add-to-queue(string);
     callback open-channel(string);
     callback refresh-requested();
 
     spacing: 14px;
 
-    if root.is-loading: Rectangle {
-        height: 160px;
-        border-radius: Theme.radius-md;
-        background: Theme.surface-glass;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
-        Text {
-            text: "Loading videos from YouTube...";
-            color: Theme.text-secondary;
-            font-size: 14px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+    // Animated Skeleton Grid (3 responsive rows matching real VideoTile layout)
+    if root.is-loading: VerticalLayout {
+        spacing: 14px;
+
+        for sk-row in 3: HorizontalLayout {
+            height: 288px;
+            spacing: 16px;
+
+            for sk-col in Math.max(1, root.columns): Rectangle {
+                horizontal-stretch: 1;
+                height: 288px;
+                background: transparent;
+
+                SkeletonTile {
+                    width: 100%;
+                    delay-ms: sk-row * 160 + sk-col * 95;
+                }
+            }
         }
     }
 
@@ -282,26 +548,31 @@ export component DynamicVideoGrid inherits VerticalLayout {
         }
     }
 
-    for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
-        height: 288px;
-        spacing: 16px;
+    if !root.is-loading: VerticalLayout {
+        spacing: 14px;
 
-        for col-idx in Math.max(1, root.columns): Rectangle {
-            horizontal-stretch: 1;
+        for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
             height: 288px;
-            background: transparent;
+            spacing: 16px;
 
-            if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {
-                width: 100%;
-                height: 280px;
-                item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
-                play(id) => { root.play-video(id); }
-                download-hold-start(id, ax, atop, abot) => { root.download-hold-start(id, ax, atop, abot); }
-                download-hold-move(cx, cy) => { root.download-hold-move(cx, cy); }
-                download-hold-end(cx, cy) => { root.download-hold-end(cx, cy); }
-                download-hold-cancel => { root.download-hold-cancel(); }
-                add-to-playlist(id) => { root.add-to-playlist(id); }
-                open-channel(ch) => { root.open-channel(ch); }
+            for col-idx in Math.max(1, root.columns): Rectangle {
+                horizontal-stretch: 1;
+                height: 288px;
+                background: transparent;
+
+                if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {
+                    width: 100%;
+                    height: 280px;
+                    item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
+                    play(id) => { root.play-video(id); }
+                    download-hold-start(id, ax, atop, abot) => { root.download-hold-start(id, ax, atop, abot); }
+                    download-hold-move(cx, cy) => { root.download-hold-move(cx, cy); }
+                    download-hold-end(cx, cy) => { root.download-hold-end(cx, cy); }
+                    download-hold-cancel => { root.download-hold-cancel(); }
+                    add-to-playlist(id) => { root.add-to-playlist(id); }
+                    add-to-queue(id) => { root.add-to-queue(id); }
+                    open-channel(ch) => { root.open-channel(ch); }
+                }
             }
         }
     }

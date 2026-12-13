@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +51,10 @@ impl AudioRing {
         n
     }
 
+    pub fn len(&self) -> usize {
+        self.buf.lock().len()
+    }
+
     pub fn clear(&self) {
         self.buf.lock().clear();
     }
@@ -59,7 +63,7 @@ impl AudioRing {
 pub struct WasapiSink {
     pub _stream: Stream,
     pub ring: Arc<AudioRing>,
-    pub played_samples: Arc<AtomicU64>,
+    pub clock_accum_us: Arc<AtomicU64>,
     pub base_ms: Arc<AtomicU64>,
     pub dst_rate: u32,
     pub dst_channels: usize,
@@ -68,12 +72,14 @@ pub struct WasapiSink {
 #[derive(Clone)]
 struct CallbackCtx {
     ring: Arc<AudioRing>,
-    played: Arc<AtomicU64>,
+    clock_accum_us: Arc<AtomicU64>,
     base_ms: Arc<AtomicU64>,
     clock_ms: Arc<AtomicU64>,
     clock_active: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    speed_bits: Arc<AtomicU32>,
     dst_channels: u64,
     dst_rate: u64,
 }
@@ -89,25 +95,37 @@ impl CallbackCtx {
             out[got..].fill(0.0);
         }
         if got > 0 {
-            let total_samples = self.played.fetch_add(got as u64, Ordering::Relaxed) + got as u64;
-            let played_frames = total_samples / self.dst_channels;
-            let elapsed_ms = (played_frames * 1000) / self.dst_rate;
+            let frames = (got as u64) / self.dst_channels.max(1);
+            let speed = f32::from_bits(self.speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0) as f64;
+            let delta_us = ((frames as f64) * 1_000_000.0 * speed / (self.dst_rate.max(1) as f64)) as u64;
+            let total_us = self.clock_accum_us.fetch_add(delta_us, Ordering::Relaxed) + delta_us;
+            let elapsed_ms = total_us / 1_000;
             self.clock_ms
                 .store(self.base_ms.load(Ordering::Relaxed) + elapsed_ms, Ordering::Relaxed);
             self.clock_active.store(true, Ordering::Release);
         }
         if self.muted.load(Ordering::Relaxed) {
             out.fill(0.0);
+        } else {
+            let vol = f32::from_bits(self.volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+            if (vol - 1.0).abs() > 0.002 {
+                for s in out.iter_mut() {
+                    *s *= vol;
+                }
+            }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn open_wasapi_output(
     base_ms_init: u64,
     audio_clock_ms: Arc<AtomicU64>,
     audio_clock_active: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    speed_bits: Arc<AtomicU32>,
 ) -> Result<WasapiSink> {
     let host = cpal::default_host();
     let device = host
@@ -123,17 +141,19 @@ pub fn open_wasapi_output(
     let dst_channels = (config.channels as usize).max(1);
 
     let ring = Arc::new(AudioRing::new());
-    let played_samples = Arc::new(AtomicU64::new(0));
+    let clock_accum_us = Arc::new(AtomicU64::new(0));
     let base_ms = Arc::new(AtomicU64::new(base_ms_init));
 
     let ctx = CallbackCtx {
         ring: ring.clone(),
-        played: played_samples.clone(),
+        clock_accum_us: clock_accum_us.clone(),
         base_ms: base_ms.clone(),
         clock_ms: audio_clock_ms,
         clock_active: audio_clock_active,
         paused,
         muted,
+        volume_bits,
+        speed_bits,
         dst_channels: dst_channels as u64,
         dst_rate: dst_rate as u64,
     };
@@ -183,7 +203,7 @@ pub fn open_wasapi_output(
     Ok(WasapiSink {
         _stream: stream,
         ring,
-        played_samples,
+        clock_accum_us,
         base_ms,
         dst_rate,
         dst_channels,

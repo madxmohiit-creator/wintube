@@ -1,5 +1,196 @@
 import { Theme } from "../theme.slint";
 
+component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled();
+
+    width: 48px;
+    height: 26px;
+    border-radius: 13px;
+    background: root.checked ? Theme.accent : #ffffff20;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.border-strong;
+
+    animate background { duration: 160ms; easing: ease-out; }
+    animate border-color { duration: 160ms; easing: ease-out; }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: #ffffff;
+
+        animate x { duration: 160ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    }
+}
+
+component SettingToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> checked: false;
+    in property <string> badge: "";
+    callback toggled();
+
+    height: row-layout.preferred-height;
+    border-radius: Theme.radius-md;
+    background: row-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+    border-width: 1px;
+    border-color: Theme.border-hairline;
+
+    animate background { duration: 140ms; }
+
+    row-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    row-layout := HorizontalLayout {
+        padding: 16px;
+        spacing: 16px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                if root.badge != "": Rectangle {
+                    height: 20px;
+                    width: Math.max(56px, badge-txt.preferred-width + 14px);
+                    border-radius: 5px;
+                    background: root.checked ? Theme.accent-soft : #ffffff12;
+                    border-width: 1px;
+                    border-color: root.checked ? Theme.accent : Theme.border-hairline;
+
+                    badge-txt := Text {
+                        text: root.badge;
+                        color: root.checked ? Theme.accent : Theme.text-secondary;
+                        font-size: 10px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            ToggleSwitch {
+                checked: root.checked;
+                toggled => { root.toggled(); }
+            }
+        }
+    }
+}
+
+component NavCategoryItem inherits Rectangle {
+    in property <string> label;
+    in property <string> subtitle;
+    in property <string> icon-path;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 54px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent-soft : (nav-ta.has-hover ? #ffffff10 : transparent);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : transparent;
+
+    animate background { duration: 150ms; }
+    animate border-color { duration: 150ms; }
+
+    nav-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    if root.active: Rectangle {
+        x: 0px;
+        y: 12px;
+        width: 3px;
+        height: parent.height - 24px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 18px;
+                height: 18px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon-path;
+                stroke: root.active ? Theme.accent : Theme.text-secondary;
+                stroke-width: 1.9px;
+                fill: transparent;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.label;
+                color: root.active ? Theme.text-primary : Theme.text-secondary;
+                font-size: 13px;
+                font-weight: root.active ? 700 : 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.subtitle;
+                color: Theme.text-muted;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
 component PresetSwatch inherits Rectangle {
     in property <string> name;
     in property <string> subtitle;
@@ -7,7 +198,7 @@ component PresetSwatch inherits Rectangle {
     in property <bool> selected;
     callback picked();
 
-    height: 82px;
+    height: 78px;
     horizontal-stretch: 1;
     border-radius: Theme.radius-md;
     background: selected ? Theme.surface-elevated : Theme.surface-glass;
@@ -17,28 +208,30 @@ component PresetSwatch inherits Rectangle {
     animate border-color { duration: 180ms; }
 
     TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: pointer;
         clicked => { root.picked(); }
     }
 
     HorizontalLayout {
-        padding: 16px;
+        padding: 14px;
         spacing: 14px;
         alignment: start;
 
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 17px;
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
                 background: root.swatch-color;
             }
         }
 
         VerticalLayout {
             alignment: center;
-            spacing: 4px;
+            spacing: 3px;
             Text {
                 text: root.name;
                 color: Theme.text-primary;
@@ -48,7 +241,175 @@ component PresetSwatch inherits Rectangle {
             Text {
                 text: root.subtitle;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: 11px;
+            }
+        }
+    }
+}
+
+component DockSizeSlider inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <int> value: 632;
+    in property <int> min-val: 440;
+    in property <int> max-val: 960;
+    in property <int> step: 10;
+
+    callback value-changed(int);
+
+    property <float> ratio: Math.clamp(((root.value - root.min-val) * 1.0) / Math.max(1.0, (root.max-val - root.min-val) * 1.0), 0.0, 1.0);
+
+    spacing: 8px;
+
+    HorizontalLayout {
+        alignment: space-between;
+
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.label;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.hint;
+                color: Theme.text-secondary;
+                font-size: 11px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 7px;
+                background: minus-ta.has-hover ? #ffffff24 : #ffffff12;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                minus-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.value-changed(Math.max(root.min-val, root.value - root.step));
+                    }
+                }
+
+                Text {
+                    text: "−";
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: 68px;
+                height: 28px;
+                border-radius: 7px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                Text {
+                    text: root.value + " px";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 7px;
+                background: plus-ta.has-hover ? #ffffff24 : #ffffff12;
+                border-width: 1px;
+                border-color: Theme.border-hairline;
+
+                plus-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.value-changed(Math.min(root.max-val, root.value + root.step));
+                    }
+                }
+
+                Text {
+                    text: "+";
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    slider-track := Rectangle {
+        height: 22px;
+        background: transparent;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 100%;
+            height: 6px;
+            border-radius: 3px;
+            background: #ffffff1f;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * root.ratio;
+                height: 100%;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+
+        Rectangle {
+            x: root.ratio * Math.max(0px, parent.width - self.width);
+            y: (parent.height - self.height) / 2;
+            width: slider-ta.has-hover || slider-ta.pressed ? 18px : 14px;
+            height: slider-ta.has-hover || slider-ta.pressed ? 18px : 14px;
+            border-radius: 9px;
+            background: #ffffff;
+            border-width: 2px;
+            border-color: Theme.accent;
+            animate width { duration: 120ms; }
+            animate height { duration: 120ms; }
+        }
+
+        slider-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.value-changed(
+                        Math.round(root.min-val + Math.clamp(self.mouse-x / Math.max(1px, slider-track.width), 0.0, 1.0) * (root.max-val - root.min-val))
+                    );
+                }
+            }
+
+            moved => {
+                if (self.pressed) {
+                    root.value-changed(
+                        Math.round(root.min-val + Math.clamp(self.mouse-x / Math.max(1px, slider-track.width), 0.0, 1.0) * (root.max-val - root.min-val))
+                    );
+                }
             }
         }
     }
@@ -56,22 +417,55 @@ component PresetSwatch inherits Rectangle {
 
 export component SettingsView inherits VerticalLayout {
     in property <bool> ambient-mode: true;
+    in property <bool> sponsorblock-enabled: true;
+    in property <bool> resume-playback: true;
+    in property <bool> autoplay-up-next: true;
+    in property <bool> captions-enabled: false;
+    in property <int> caption-font-size: 18;
+    in property <bool> minimize-to-tray: false;
+    in property <bool> history-enabled: true;
     in property <int> watched-count: 0;
+    in property <int> subscriptions-count: 0;
     in property <string> status-message: "";
+    in property <int> dock-width: 632;
+    in property <int> dock-height: 58;
+
+    property <int> active-section: 0; // 0: Playback, 1: Appearance, 2: Floating Dock, 3: System & Tray, 4: Privacy & Data
 
     callback select-preset(int);
     callback set-vibrancy(string);
     callback toggle-ambient-mode();
+    callback toggle-sponsorblock();
+    callback toggle-resume-playback();
+    callback toggle-autoplay-up-next();
+    callback toggle-captions();
+    callback set-caption-font-size(int);
+    callback toggle-minimize-to-tray();
+    callback toggle-history-enabled();
+    callback dock-size-changed(int, int);
+    callback clear-all-history();
     callback reset-algorithm-cache();
     callback clear-media-cache();
 
-    spacing: 22px;
+    spacing: 18px;
 
-    Text {
-        text: "Settings";
-        color: Theme.text-primary;
-        font-size: 24px;
-        font-weight: 700;
+    HorizontalLayout {
+        alignment: space-between;
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "Settings";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 700;
+            }
+            Text {
+                text: "Customize playback, SponsorBlock, system tray, floating dock, and privacy controls.";
+                color: Theme.text-secondary;
+                font-size: 13px;
+            }
+        }
     }
 
     if root.status-message != "": Rectangle {
@@ -91,263 +485,662 @@ export component SettingsView inherits VerticalLayout {
         }
     }
 
-    // Playback & Ambient Mode
-    Rectangle {
-        height: ambient-row.preferred-height;
-        border-radius: Theme.radius-md;
-        background: Theme.surface-glass;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
+    // Two-Pane Windows 11 Settings Layout: Left Category Rail + Right Active Panel
+    HorizontalLayout {
+        spacing: 22px;
+        alignment: start;
 
-        ambient-row := HorizontalLayout {
-            padding: 18px;
-            alignment: space-between;
+        // Left Category Navigation Rail
+        Rectangle {
+            width: 246px;
+            horizontal-stretch: 0;
+            height: nav-col.preferred-height;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-glass;
+            border-width: 1px;
+            border-color: Theme.border-hairline;
 
-            VerticalLayout {
-                spacing: 4px;
+            nav-col := VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+
+                NavCategoryItem {
+                    label: "Playback & Player";
+                    subtitle: "SponsorBlock, Resume, Captions";
+                    icon-path: "M 6 4 L 20 12 L 6 20 Z";
+                    active: root.active-section == 0;
+                    clicked => { root.active-section = 0; }
+                }
+
+                NavCategoryItem {
+                    label: "Appearance";
+                    subtitle: "Themes, Mica & Acrylic glass";
+                    icon-path: "M 12 3 A 9 9 0 1 0 21 12 C 21 10 19 9 17 9 L 15 9 A 2 2 0 0 1 13 7 L 13 5 C 13 3.9 12.6 3 12 3 Z";
+                    active: root.active-section == 1;
+                    clicked => { root.active-section = 1; }
+                }
+
+                NavCategoryItem {
+                    label: "Floating Dock";
+                    subtitle: "Length, thickness & presets";
+                    icon-path: "M 4 15 L 20 15 A 3 3 0 0 1 20 21 L 4 21 A 3 3 0 0 1 4 15 Z M 8 18 L 16 18";
+                    active: root.active-section == 2;
+                    clicked => { root.active-section = 2; }
+                }
+
+                NavCategoryItem {
+                    label: "System & Tray";
+                    subtitle: "Tray minimize & media keys";
+                    icon-path: "M 3 5 L 21 5 L 21 16 L 3 16 Z M 8 20 L 16 20 M 12 16 L 12 20";
+                    active: root.active-section == 3;
+                    clicked => { root.active-section = 3; }
+                }
+
+                NavCategoryItem {
+                    label: "Privacy & Data";
+                    subtitle: "History, algorithm & cache";
+                    icon-path: "M 12 3 L 20 6 L 20 12 C 20 16.5 16.5 19.8 12 21 C 7.5 19.8 4 16.5 4 12 L 4 6 Z";
+                    active: root.active-section == 4;
+                    clicked => { root.active-section = 4; }
+                }
+            }
+        }
+
+        // Right Settings Content Area
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 14px;
+            alignment: start;
+
+            // SECTION 0: PLAYBACK & PLAYER
+            if root.active-section == 0: VerticalLayout {
+                spacing: 12px;
+
                 Text {
-                    text: "Ambient Mode";
+                    text: "Playback & Player";
                     color: Theme.text-primary;
-                    font-size: 15px;
+                    font-size: 18px;
                     font-weight: 700;
                 }
-                Text {
-                    text: "Samples live video frame colors in pure Rust to cast a soft cinematic glow behind the player.";
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                }
-            }
 
-            VerticalLayout {
-                alignment: center;
+                SettingToggleRow {
+                    title: "SponsorBlock Auto-Skip";
+                    description: "Automatically skips sponsored segments, intros, outros, and self-promotions using the public SponsorBlock API and shows color markers on the scrubber bar.";
+                    badge: root.sponsorblock-enabled ? "Active" : "Off";
+                    checked: root.sponsorblock-enabled;
+                    toggled => { root.toggle-sponsorblock(); }
+                }
+
+                SettingToggleRow {
+                    title: "Resume Where You Left Off";
+                    description: "Remembers your exact playback timestamp locally for every video and automatically resumes where you stopped.";
+                    badge: root.resume-playback ? "Active" : "Off";
+                    checked: root.resume-playback;
+                    toggled => { root.toggle-resume-playback(); }
+                }
+
+                SettingToggleRow {
+                    title: "Auto-Play Up Next";
+                    description: "Automatically plays the next queued or recommended video after a 5-second glass countdown when a video finishes.";
+                    checked: root.autoplay-up-next;
+                    toggled => { root.toggle-autoplay-up-next(); }
+                }
+
+                SettingToggleRow {
+                    title: "Ambient Mode";
+                    description: "Samples live video frame colors in pure Rust to cast a soft cinematic glow behind the player stage.";
+                    checked: root.ambient-mode;
+                    toggled => { root.toggle-ambient-mode(); }
+                }
+
+                SettingToggleRow {
+                    title: "Closed Captions / Subtitles (CC)";
+                    description: "Displays native frosted-glass YouTube subtitles directly above the player controls when captions are available.";
+                    checked: root.captions-enabled;
+                    toggled => { root.toggle-captions(); }
+                }
+
+                // Caption Font Size Selector Card
                 Rectangle {
-                    width: 96px;
-                    height: 36px;
-                    border-radius: 18px;
-                    background: root.ambient-mode ? Theme.accent : #ffffff18;
-                    animate background { duration: 180ms; }
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle-ambient-mode(); }
-                    }
-
-                    Text {
-                        text: root.ambient-mode ? "On" : "Off";
-                        color: #ffffff;
-                        font-size: 13px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-        }
-    }
-
-    // Recommendation Algorithm & Cache Controls
-    Rectangle {
-        height: algo-col.preferred-height;
-        border-radius: Theme.radius-md;
-        background: Theme.surface-glass;
-        border-width: 1px;
-        border-color: Theme.border-hairline;
-
-        algo-col := VerticalLayout {
-            padding: 18px;
-            spacing: 14px;
-
-            Text {
-                text: "Recommendation Algorithm & Cache";
-                color: Theme.text-primary;
-                font-size: 15px;
-                font-weight: 700;
-            }
-
-            HorizontalLayout {
-                alignment: space-between;
-                spacing: 16px;
-
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 4px;
-                    Text {
-                        text: "Reset Algorithm Cache";
-                        color: Theme.text-primary;
-                        font-size: 13px;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: "Clears local watch history (" + root.watched-count + " tracked videos) and resets Home suggestions back to default YouTube discovery.";
-                        color: Theme.text-secondary;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                }
-
-                Rectangle {
-                    width: 184px;
-                    height: 38px;
-                    border-radius: Theme.radius-sm;
-                    background: reset-ta.has-hover ? #e11d48 : #e11d4844;
+                    height: cap-size-row.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
                     border-width: 1px;
-                    border-color: #e11d48;
-                    animate background { duration: 150ms; }
+                    border-color: Theme.border-hairline;
 
-                    reset-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.reset-algorithm-cache(); }
-                    }
+                    cap-size-row := HorizontalLayout {
+                        padding: 16px;
+                        alignment: space-between;
+                        spacing: 14px;
 
-                    Text {
-                        text: "Reset Algorithm Cache";
-                        color: #ffffff;
-                        font-size: 12px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
+                        VerticalLayout {
+                            spacing: 3px;
+                            alignment: center;
+                            Text {
+                                text: "Subtitle Font Size";
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Adjust the size of the native subtitle text overlay.";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                            }
+                        }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.border-hairline;
-            }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
 
-            HorizontalLayout {
-                alignment: space-between;
-                spacing: 16px;
+                            for sz in [14, 18, 24]: Rectangle {
+                                width: 78px;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: root.caption-font-size == sz ? Theme.accent : #ffffff12;
+                                border-width: 1px;
+                                border-color: root.caption-font-size == sz ? Theme.accent : Theme.border-hairline;
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 4px;
-                    Text {
-                        text: "Clear Metadata & Stream Cache";
-                        color: Theme.text-primary;
-                        font-size: 13px;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: "Purges cached video metadata and adaptive format lists from RAM and refreshes the feed.";
-                        color: Theme.text-secondary;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-                }
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-caption-font-size(sz); }
+                                }
 
-                Rectangle {
-                    width: 184px;
-                    height: 38px;
-                    border-radius: Theme.radius-sm;
-                    background: cache-ta.has-hover ? #ffffff22 : #ffffff10;
-                    border-width: 1px;
-                    border-color: Theme.border-strong;
-
-                    cache-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.clear-media-cache(); }
-                    }
-
-                    Text {
-                        text: "Clear Media Cache";
-                        color: Theme.text-primary;
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                                Text {
+                                    text: sz == 14 ? "Small" : sz == 18 ? "Medium" : "Large";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
 
-    // Themes & Appearance (moved inside Settings)
-    VerticalLayout {
-        spacing: 12px;
-
-        Text {
-            text: "Themes & Appearance";
-            color: Theme.text-primary;
-            font-size: 16px;
-            font-weight: 700;
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-
-            PresetSwatch {
-                name: "Obsidian Crimson";
-                subtitle: "Deep obsidian + cinema crimson";
-                swatch-color: #e11d48;
-                selected: Theme.preset-index == 0;
-                picked => { root.select-preset(0); }
-            }
-            PresetSwatch {
-                name: "Mica Cyan";
-                subtitle: "Windows 11 Mica + electric cyan";
-                swatch-color: #06b6d4;
-                selected: Theme.preset-index == 1;
-                picked => { root.select-preset(1); }
-            }
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-
-            PresetSwatch {
-                name: "OLED Violet";
-                subtitle: "Pure #000000 OLED + iris glow";
-                swatch-color: #8b5cf6;
-                selected: Theme.preset-index == 2;
-                picked => { root.select-preset(2); }
-            }
-            PresetSwatch {
-                name: "Charcoal Amber";
-                subtitle: "Warm studio charcoal + amber";
-                swatch-color: #f59e0b;
-                selected: Theme.preset-index == 3;
-                picked => { root.select-preset(3); }
-            }
-        }
-    }
-
-    // Windows Desktop Glass Vibrancy
-    VerticalLayout {
-        spacing: 10px;
-
-        Text {
-            text: "Windows Desktop Glass Effect";
-            color: Theme.text-primary;
-            font-size: 15px;
-            font-weight: 700;
-        }
-
-        HorizontalLayout {
-            spacing: 12px;
-
-            for mode in ["mica", "acrylic", "solid"]: Rectangle {
-                height: 44px;
-                horizontal-stretch: 1;
-                border-radius: Theme.radius-sm;
-                background: Theme.vibrancy-mode == mode ? Theme.accent-soft : Theme.surface-glass;
-                border-width: 1px;
-                border-color: Theme.vibrancy-mode == mode ? Theme.accent : Theme.border-hairline;
-
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.set-vibrancy(mode); }
-                }
+            // SECTION 1: APPEARANCE
+            if root.active-section == 1: VerticalLayout {
+                spacing: 14px;
 
                 Text {
-                    text: mode == "mica" ? "Windows 11 Mica" : mode == "acrylic" ? "Acrylic Glass" : "Solid OLED";
+                    text: "Appearance & Themes";
                     color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    PresetSwatch {
+                        name: "Obsidian Crimson";
+                        subtitle: "Deep obsidian + cinema crimson";
+                        swatch-color: #e11d48;
+                        selected: Theme.preset-index == 0;
+                        picked => { root.select-preset(0); }
+                    }
+                    PresetSwatch {
+                        name: "Mica Cyan";
+                        subtitle: "Windows 11 Mica + electric cyan";
+                        swatch-color: #06b6d4;
+                        selected: Theme.preset-index == 1;
+                        picked => { root.select-preset(1); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    PresetSwatch {
+                        name: "OLED Violet";
+                        subtitle: "Pure #000000 OLED + iris glow";
+                        swatch-color: #8b5cf6;
+                        selected: Theme.preset-index == 2;
+                        picked => { root.select-preset(2); }
+                    }
+                    PresetSwatch {
+                        name: "Charcoal Amber";
+                        subtitle: "Warm studio charcoal + amber";
+                        swatch-color: #f59e0b;
+                        selected: Theme.preset-index == 3;
+                        picked => { root.select-preset(3); }
+                    }
+                }
+
+                Rectangle {
+                    height: vib-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    vib-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+
+                        Text {
+                            text: "Windows Desktop Glass Vibrancy";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+
+                            for mode in ["mica", "acrylic", "solid"]: Rectangle {
+                                height: 42px;
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.vibrancy-mode == mode ? Theme.accent-soft : #ffffff0e;
+                                border-width: 1px;
+                                border-color: Theme.vibrancy-mode == mode ? Theme.accent : Theme.border-hairline;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-vibrancy(mode); }
+                                }
+
+                                Text {
+                                    text: mode == "mica" ? "Windows 11 Mica" : mode == "acrylic" ? "Acrylic Glass" : "Solid OLED";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // SECTION 2: FLOATING DOCK
+            if root.active-section == 2: VerticalLayout {
+                spacing: 14px;
+
+                Text {
+                    text: "Floating Dock";
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    height: dock-size-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    dock-size-col := VerticalLayout {
+                        padding: 18px;
+                        spacing: 16px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                spacing: 3px;
+                                Text {
+                                    text: "Quick Size Presets";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Resize the bottom navigation dock length and thickness in real time.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                Rectangle {
+                                    width: 78px;
+                                    height: 32px;
+                                    border-radius: 8px;
+                                    background: (root.dock-width == 500 && root.dock-height == 48) ? Theme.accent-soft : (dp-c-ta.has-hover ? #ffffff20 : #ffffff10);
+                                    border-width: 1px;
+                                    border-color: (root.dock-width == 500 && root.dock-height == 48) ? Theme.accent : Theme.border-hairline;
+                                    dp-c-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.dock-size-changed(500, 48); }
+                                    }
+                                    Text {
+                                        text: "Compact";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 74px;
+                                    height: 32px;
+                                    border-radius: 8px;
+                                    background: (root.dock-width == 632 && root.dock-height == 58) ? Theme.accent-soft : (dp-d-ta.has-hover ? #ffffff20 : #ffffff10);
+                                    border-width: 1px;
+                                    border-color: (root.dock-width == 632 && root.dock-height == 58) ? Theme.accent : Theme.border-hairline;
+                                    dp-d-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.dock-size-changed(632, 58); }
+                                    }
+                                    Text {
+                                        text: "Default";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 68px;
+                                    height: 32px;
+                                    border-radius: 8px;
+                                    background: (root.dock-width == 800 && root.dock-height == 66) ? Theme.accent-soft : (dp-w-ta.has-hover ? #ffffff20 : #ffffff10);
+                                    border-width: 1px;
+                                    border-color: (root.dock-width == 800 && root.dock-height == 66) ? Theme.accent : Theme.border-hairline;
+                                    dp-w-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.dock-size-changed(800, 66); }
+                                    }
+                                    Text {
+                                        text: "Wide";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        DockSizeSlider {
+                            label: "Dock Length (Width)";
+                            hint: "Controls how wide the floating dock spans horizontally (440 px – 960 px).";
+                            value: root.dock-width;
+                            min-val: 440;
+                            max-val: 960;
+                            step: 20;
+                            value-changed(v) => { root.dock-size-changed(v, root.dock-height); }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border-hairline;
+                        }
+
+                        DockSizeSlider {
+                            label: "Dock Thickness (Height)";
+                            hint: "Controls the vertical height and folded circle diameter (44 px – 84 px).";
+                            value: root.dock-height;
+                            min-val: 44;
+                            max-val: 84;
+                            step: 2;
+                            value-changed(v) => { root.dock-size-changed(root.dock-width, v); }
+                        }
+                    }
+                }
+            }
+
+            // SECTION 3: SYSTEM & TRAY
+            if root.active-section == 3: VerticalLayout {
+                spacing: 12px;
+
+                Text {
+                    text: "System & Window";
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                SettingToggleRow {
+                    title: "Minimize to System Tray";
+                    description: "When enabled, closing the window hides WinTube to the Windows taskbar notification tray so audio continues playing in the background. Right-click the tray icon to Play/Pause, skip, or Quit.";
+                    badge: root.minimize-to-tray ? "On" : "Off";
+                    checked: root.minimize-to-tray;
+                    toggled => { root.toggle-minimize-to-tray(); }
+                }
+
+                Rectangle {
+                    height: media-keys-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    media-keys-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Hardware Media Keys & Shortcuts";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: "Keyboard and headset media keys (Play/Pause, Next Track, Previous Track, Stop) work globally even while WinTube is in the background or minimized to the system tray.";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "In-app shortcuts: Space/K (Play/Pause) · J/L (-10s/+10s) · M (Mute) · C (Captions) · T (Theater) · F (Fullscreen) · P (PiP) · Scroll wheel on video (Volume)";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // SECTION 4: PRIVACY & DATA
+            if root.active-section == 4: VerticalLayout {
+                spacing: 12px;
+
+                Text {
+                    text: "Privacy & Local Data";
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+
+                SettingToggleRow {
+                    title: "Watch & Search History";
+                    description: "Saves watched videos and recent searches locally on your PC so you can access the History tab and quick search chips. Nothing is uploaded to Google.";
+                    badge: root.history-enabled ? "On" : "Paused";
+                    checked: root.history-enabled;
+                    toggled => { root.toggle-history-enabled(); }
+                }
+
+                Rectangle {
+                    height: data-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    data-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 14px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: "Clear Watch, Search & Resume History";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Deletes " + root.watched-count + " watched videos, all saved search chips, and saved resume timestamps. Keeps your " + root.subscriptions-count + " local subscriptions and playlists.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 176px;
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                background: clr-hist-ta.has-hover ? #e11d48 : #e11d4838;
+                                border-width: 1px;
+                                border-color: #e11d48;
+                                animate background { duration: 140ms; }
+
+                                clr-hist-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.clear-all-history(); }
+                                }
+
+                                Text {
+                                    text: "Clear History";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border-hairline;
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: "Reset Home Algorithm Feed";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Resets your personalized Home feed back to default YouTube discovery.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 176px;
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                background: reset-ta.has-hover ? #ffffff22 : #ffffff10;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+
+                                reset-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reset-algorithm-cache(); }
+                                }
+
+                                Text {
+                                    text: "Reset Algorithm";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border-hairline;
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: "Clear Metadata & Stream Cache";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Purges cached video metadata and stream manifests from RAM and reloads fresh data.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 176px;
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                background: cache-ta.has-hover ? #ffffff22 : #ffffff10;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+
+                                cache-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.clear-media-cache(); }
+                                }
+
+                                Text {
+                                    text: "Clear Media Cache";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

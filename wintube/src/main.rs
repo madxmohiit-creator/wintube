@@ -5,27 +5,37 @@ mod downloads;
 mod innertube;
 mod player;
 mod storage;
+mod tray;
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 use tokio::runtime::Runtime;
 
 use crate::config::theme::ThemeSettings;
 use crate::downloads::manager::DownloadManager;
 use crate::innertube::client::{DecodedImage, InnerTubeClient};
-use crate::innertube::models::{ChannelProfile, PlayerManifest, VideoComment, VideoMetadata};
-use crate::innertube::parser::format_compact_count;
+use crate::innertube::models::{
+    CaptionCue, ChannelProfile, PlayerManifest, SponsorSegment, VideoChapter, VideoComment,
+    VideoMetadata,
+};
+use crate::innertube::parser::{
+    format_compact_count, parse_description_chapters, parse_duration_to_secs,
+};
 use crate::player::{PlayerCommand, VideoEngine};
 use crate::storage::db::Database;
+use crate::tray::TrayEvent;
 
 slint::include_modules!();
+
+const SPEED_STEPS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 #[derive(Clone)]
 struct AppState {
@@ -37,11 +47,28 @@ struct AppState {
     video_cache: Arc<Mutex<HashMap<String, VideoMetadata>>>,
     manifest_cache: Arc<Mutex<HashMap<String, PlayerManifest>>>,
     vote_totals: Arc<Mutex<(u64, u64)>>,
+    active_video_id: Arc<Mutex<String>>,
     active_video_url: Arc<Mutex<Option<String>>>,
     active_audio_idx: Arc<Mutex<usize>>,
+    speed_idx: Arc<Mutex<usize>>,
+    active_sponsors: Arc<Mutex<Vec<SponsorSegment>>>,
+    skipped_sponsors: Arc<Mutex<Vec<usize>>>,
+    active_captions: Arc<Mutex<Vec<CaptionCue>>>,
+    active_chapters: Arc<Mutex<Vec<VideoChapter>>>,
+    active_related: Arc<Mutex<Vec<VideoMetadata>>>,
+    play_queue: Arc<Mutex<Vec<VideoMetadata>>>,
+    sponsorblock_enabled: Arc<AtomicBool>,
+    resume_playback: Arc<AtomicBool>,
+    autoplay_up_next: Arc<AtomicBool>,
+    captions_enabled: Arc<AtomicBool>,
+    minimize_to_tray: Arc<AtomicBool>,
+    history_enabled: Arc<AtomicBool>,
+    up_next_canceled: Arc<AtomicBool>,
+    toast_seq: Arc<AtomicU64>,
     ui: Weak<AppWindow>,
     pip: Weak<PipWindow>,
     pip_open: Arc<AtomicBool>,
+    tray_guard: Arc<tray::TrayGuard>,
 }
 
 fn main() -> Result<()> {
@@ -52,20 +79,32 @@ fn main() -> Result<()> {
     );
 
     let db = Arc::new(Database::open_default()?);
-    let theme_settings = ThemeSettings::load(&db).unwrap_or_default();
+    let settings = ThemeSettings::load(&db).unwrap_or_default();
     let client = Arc::new(InnerTubeClient::new()?);
 
     let ui = AppWindow::new()?;
     let pip = PipWindow::new()?;
 
-    ui.global::<Theme>().set_preset_index(theme_settings.preset_index);
+    // Apply persisted appearance, dock, and feature toggles (with user-requested defaults)
+    ui.global::<Theme>().set_preset_index(settings.preset_index);
     ui.global::<Theme>()
-        .set_vibrancy_mode(SharedString::from(theme_settings.vibrancy_mode.as_str()));
-    ui.set_ambient_mode(theme_settings.ambient_mode);
+        .set_vibrancy_mode(SharedString::from(settings.vibrancy_mode.as_str()));
+    ui.set_ambient_mode(settings.ambient_mode);
+    ui.set_sponsorblock_enabled(settings.sponsorblock_enabled);
+    ui.set_resume_playback(settings.resume_playback);
+    ui.set_autoplay_up_next(settings.autoplay_up_next);
+    ui.set_captions_enabled(settings.captions_enabled);
+    ui.set_caption_font_size(settings.caption_font_size.clamp(14, 24));
+    ui.set_minimize_to_tray(settings.minimize_to_tray);
+    ui.set_history_enabled(settings.history_enabled);
+    ui.set_volume(settings.volume.clamp(0.0, 1.0));
+    ui.set_dock_width(settings.dock_width.clamp(440, 960));
+    ui.set_dock_height(settings.dock_height.clamp(44, 84));
     ui.set_watched_count(db.watch_history_count().unwrap_or(0) as i32);
+    ui.set_subscriptions_count(db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
 
     ui.show()?;
-    apply_windows_glass(&ui, &theme_settings.vibrancy_mode);
+    apply_windows_glass(&ui, &settings.vibrancy_mode);
 
     let ui_weak = ui.as_weak();
     let pip_weak = pip.as_weak();
@@ -77,6 +116,7 @@ fn main() -> Result<()> {
         ui_weak.clone(),
         pip_weak.clone(),
         pip_open.clone(),
+        settings.volume.clamp(0.0, 1.0),
     );
     let downloads = Arc::new(DownloadManager::new(
         rt.clone(),
@@ -84,6 +124,9 @@ fn main() -> Result<()> {
         client.clone(),
         ui_weak.clone(),
     ));
+
+    let (tray_tx, tray_rx) = tokio::sync::mpsc::unbounded_channel::<TrayEvent>();
+    let tray_guard = Arc::new(tray::spawn(tray_tx));
 
     let state = AppState {
         rt,
@@ -94,23 +137,407 @@ fn main() -> Result<()> {
         video_cache: Arc::new(Mutex::new(HashMap::new())),
         manifest_cache: Arc::new(Mutex::new(HashMap::new())),
         vote_totals: Arc::new(Mutex::new((0, 0))),
+        active_video_id: Arc::new(Mutex::new(String::new())),
         active_video_url: Arc::new(Mutex::new(None)),
         active_audio_idx: Arc::new(Mutex::new(0)),
+        speed_idx: Arc::new(Mutex::new(2)), // 1.0x
+        active_sponsors: Arc::new(Mutex::new(Vec::new())),
+        skipped_sponsors: Arc::new(Mutex::new(Vec::new())),
+        active_captions: Arc::new(Mutex::new(Vec::new())),
+        active_chapters: Arc::new(Mutex::new(Vec::new())),
+        active_related: Arc::new(Mutex::new(Vec::new())),
+        play_queue: Arc::new(Mutex::new(Vec::new())),
+        sponsorblock_enabled: Arc::new(AtomicBool::new(settings.sponsorblock_enabled)),
+        resume_playback: Arc::new(AtomicBool::new(settings.resume_playback)),
+        autoplay_up_next: Arc::new(AtomicBool::new(settings.autoplay_up_next)),
+        captions_enabled: Arc::new(AtomicBool::new(settings.captions_enabled)),
+        minimize_to_tray: Arc::new(AtomicBool::new(settings.minimize_to_tray)),
+        history_enabled: Arc::new(AtomicBool::new(settings.history_enabled)),
+        up_next_canceled: Arc::new(AtomicBool::new(false)),
+        toast_seq: Arc::new(AtomicU64::new(0)),
         ui: ui_weak,
         pip: pip_weak,
         pip_open,
+        tray_guard,
     };
 
     refresh_playlists_ui(&ui, &state.db);
     refresh_downloads_ui(&ui, &state.db);
+    refresh_search_history_ui(&ui, &state.db);
     spawn_topic_feed(state.clone(), 0);
+
+    // Handle window close: either hide to System Tray (when enabled) or cleanly exit
+    let s_close = state.clone();
+    ui.window().on_close_requested(move || {
+        save_current_resume_position(&s_close);
+        if s_close.minimize_to_tray.load(Ordering::Relaxed) {
+            CloseRequestResponse::HideWindow
+        } else {
+            s_close.engine.send(PlayerCommand::Stop);
+            s_close.tray_guard.shutdown();
+            let _ = slint::quit_event_loop();
+            CloseRequestResponse::HideWindow
+        }
+    });
 
     bind_navigation_and_search(&ui, &state);
     bind_player_and_pip(&ui, &pip, &state);
     bind_library_and_settings(&ui, &state);
+    spawn_tray_and_media_key_handler(state.clone(), tray_rx);
+    spawn_playback_watcher(state.clone());
 
-    ui.run()?;
+    slint::run_event_loop_until_quit()?;
+    state.tray_guard.shutdown();
     Ok(())
+}
+
+fn spawn_tray_and_media_key_handler(
+    s: AppState,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<TrayEvent>,
+) {
+    s.rt.clone().spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                TrayEvent::ShowWindow => {
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            let _ = app.show();
+                        }
+                    });
+                }
+                TrayEvent::TogglePlayPause => {
+                    s.engine.send(PlayerCommand::TogglePause);
+                }
+                TrayEvent::NextTrack => {
+                    play_next_video(s.clone());
+                }
+                TrayEvent::PrevTrack => {
+                    s.engine.send(PlayerCommand::SeekToSecs(0.0));
+                }
+                TrayEvent::StopPlayback => {
+                    save_current_resume_position(&s);
+                    s.engine.send(PlayerCommand::Stop);
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_is_playing(false);
+                        }
+                    });
+                }
+                TrayEvent::QuitApp => {
+                    save_current_resume_position(&s);
+                    s.engine.send(PlayerCommand::Stop);
+                    s.tray_guard.shutdown();
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Lightweight 250ms watcher for SponsorBlock auto-skip, live closed captions,
+/// active chapter display, periodic resume-position persistence, and Up Next countdown.
+fn spawn_playback_watcher(s: AppState) {
+    s.rt.clone().spawn(async move {
+        let mut tick: u64 = 0;
+        let mut last_caption = String::new();
+        let mut last_chapter = String::new();
+        let mut last_dur_secs: i32 = 0;
+        let mut countdown_ticks: i32 = -1; // -1 = inactive, >0 = 250ms ticks remaining
+
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            tick = tick.wrapping_add(1);
+
+            let snap = s.engine.snapshot();
+            if !snap.active {
+                if countdown_ticks >= 0 {
+                    countdown_ticks = -1;
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_up_next_countdown(0);
+                            app.set_up_next_title(SharedString::default());
+                        }
+                    });
+                }
+                if !last_caption.is_empty() {
+                    last_caption.clear();
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_active_caption_text(SharedString::default());
+                        }
+                    });
+                }
+                continue;
+            }
+
+            let pos_ms = snap.position_ms;
+            let pos_secs = pos_ms as f64 / 1000.0;
+            let dur_secs = snap.duration_secs.max(1.0);
+            let dur_i32 = dur_secs.round() as i32;
+
+            if dur_i32 > 1 && dur_i32 != last_dur_secs {
+                last_dur_secs = dur_i32;
+                let ui_c = s.ui.clone();
+                let segs_snapshot = s.active_sponsors.lock().clone();
+                let chaps_snapshot = s.active_chapters.lock().clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = ui_c.upgrade() {
+                        app.set_duration_secs(dur_i32);
+                        if !segs_snapshot.is_empty() {
+                            let ui_segs = map_sponsor_segments(&segs_snapshot, dur_secs);
+                            app.set_sponsor_segments(ModelRc::from(Rc::new(VecModel::from(ui_segs))));
+                        }
+                        if !chaps_snapshot.is_empty() {
+                            let ui_chaps = map_chapters(&chaps_snapshot, dur_secs);
+                            app.set_video_chapters(ModelRc::from(Rc::new(VecModel::from(ui_chaps))));
+                        }
+                    }
+                });
+            }
+
+            // 1. SponsorBlock Auto-Skip
+            if s.sponsorblock_enabled.load(Ordering::Relaxed) && !snap.paused {
+                let skip_target = {
+                    let segs = s.active_sponsors.lock();
+                    let mut skipped = s.skipped_sponsors.lock();
+                    let mut found = None;
+                    for (idx, seg) in segs.iter().enumerate() {
+                        if pos_secs >= seg.start_secs
+                            && pos_secs < (seg.end_secs - 0.6)
+                            && !skipped.contains(&idx)
+                        {
+                            skipped.push(idx);
+                            let saved = (seg.end_secs - seg.start_secs).round().max(1.0) as i64;
+                            let label = match seg.category.as_str() {
+                                "sponsor" => "Sponsor",
+                                "intro" => "Intro",
+                                "outro" => "Outro",
+                                "selfpromo" => "Self-Promo",
+                                "interaction" => "Reminder",
+                                _ => "Segment",
+                            };
+                            found = Some((seg.end_secs, format!("Skipped {label} (+{saved}s)")));
+                            break;
+                        }
+                    }
+                    found
+                };
+
+                if let Some((target_secs, toast)) = skip_target {
+                    s.engine.send(PlayerCommand::SeekToSecs(target_secs));
+                    show_player_toast(&s, toast);
+                }
+            }
+
+            // 2. Live Closed Captions
+            if s.captions_enabled.load(Ordering::Relaxed) {
+                let cur_cap = {
+                    let cues = s.active_captions.lock();
+                    cues.iter()
+                        .find(|c| pos_ms >= c.start_ms && pos_ms <= c.end_ms)
+                        .map(|c| c.text.clone())
+                        .unwrap_or_default()
+                };
+                if cur_cap != last_caption {
+                    last_caption = cur_cap.clone();
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_active_caption_text(SharedString::from(cur_cap.as_str()));
+                        }
+                    });
+                }
+            } else if !last_caption.is_empty() {
+                last_caption.clear();
+                let ui_c = s.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = ui_c.upgrade() {
+                        app.set_active_caption_text(SharedString::default());
+                    }
+                });
+            }
+
+            // 3. Active Chapter indicator
+            {
+                let cur_ch = {
+                    let chaps = s.active_chapters.lock();
+                    chaps
+                        .iter()
+                        .rev()
+                        .find(|c| pos_secs >= c.start_secs as f64)
+                        .map(|c| c.title.clone())
+                        .unwrap_or_default()
+                };
+                if cur_ch != last_chapter {
+                    last_chapter = cur_ch.clone();
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_active_chapter_title(SharedString::from(cur_ch.as_str()));
+                        }
+                    });
+                }
+            }
+
+            // 4. Periodic Resume-Where-You-Left-Off persistence (every 3 seconds)
+            if tick % 12 == 0 && s.resume_playback.load(Ordering::Relaxed) && dur_secs > 15.0 {
+                let vid = s.active_video_id.lock().clone();
+                if !vid.is_empty() {
+                    if pos_secs / dur_secs >= 0.95 {
+                        let _ = s.db.clear_resume_position(&vid);
+                    } else if pos_secs >= 5.0 {
+                        let _ = s.db.save_resume_position(&vid, pos_secs);
+                    }
+                }
+            }
+
+            // 5. Auto-Play Up Next glass countdown at EOF
+            let near_end = snap.eof || (dur_secs > 12.0 && pos_secs >= dur_secs - 0.8 && !snap.paused);
+            if near_end
+                && s.autoplay_up_next.load(Ordering::Relaxed)
+                && !s.up_next_canceled.load(Ordering::Relaxed)
+            {
+                if countdown_ticks < 0 {
+                    if let Some(next_meta) = peek_next_video(&s) {
+                        countdown_ticks = 20; // 5.0 seconds (20 * 250ms)
+                        let title = next_meta.title;
+                        let ui_c = s.ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(app) = ui_c.upgrade() {
+                                app.set_up_next_title(SharedString::from(title.as_str()));
+                                app.set_up_next_countdown(5);
+                            }
+                        });
+                    }
+                } else if countdown_ticks > 0 {
+                    countdown_ticks -= 1;
+                    let secs_left = (countdown_ticks + 3) / 4;
+                    if countdown_ticks == 0 {
+                        countdown_ticks = -1;
+                        let ui_c = s.ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(app) = ui_c.upgrade() {
+                                app.set_up_next_countdown(0);
+                                app.set_up_next_title(SharedString::default());
+                            }
+                        });
+                        play_next_video(s.clone());
+                    } else if countdown_ticks % 4 == 0 {
+                        let ui_c = s.ui.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(app) = ui_c.upgrade() {
+                                app.set_up_next_countdown(secs_left);
+                            }
+                        });
+                    }
+                }
+            } else if countdown_ticks >= 0 {
+                countdown_ticks = -1;
+                let ui_c = s.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = ui_c.upgrade() {
+                        app.set_up_next_countdown(0);
+                        app.set_up_next_title(SharedString::default());
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn show_player_toast(s: &AppState, msg: String) {
+    let seq = s.toast_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let ui_c = s.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(app) = ui_c.upgrade() {
+            app.set_player_toast(SharedString::from(msg.as_str()));
+        }
+    });
+    let seq_ref = s.toast_seq.clone();
+    let ui_clear = s.ui.clone();
+    s.rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        if seq_ref.load(Ordering::Acquire) == seq {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = ui_clear.upgrade() {
+                    app.set_player_toast(SharedString::default());
+                }
+            });
+        }
+    });
+}
+
+fn save_current_resume_position(s: &AppState) {
+    if !s.resume_playback.load(Ordering::Relaxed) {
+        return;
+    }
+    let snap = s.engine.snapshot();
+    if !snap.active || snap.duration_secs <= 15.0 {
+        return;
+    }
+    let vid = s.active_video_id.lock().clone();
+    if vid.is_empty() {
+        return;
+    }
+    let pos_secs = snap.position_ms as f64 / 1000.0;
+    if pos_secs / snap.duration_secs >= 0.95 {
+        let _ = s.db.clear_resume_position(&vid);
+    } else if pos_secs >= 5.0 {
+        let _ = s.db.save_resume_position(&vid, pos_secs);
+    }
+}
+
+fn peek_next_video(s: &AppState) -> Option<VideoMetadata> {
+    if let Some(first) = s.play_queue.lock().first().cloned() {
+        return Some(first);
+    }
+    s.active_related.lock().first().cloned()
+}
+
+fn play_next_video(s: AppState) {
+    let next_from_queue = {
+        let mut q = s.play_queue.lock();
+        if !q.is_empty() {
+            Some(q.remove(0))
+        } else {
+            None
+        }
+    };
+    if let Some(next) = next_from_queue {
+        refresh_queue_ui(&s);
+        start_video_playback(s, next.id);
+        return;
+    }
+    if let Some(rel) = s.active_related.lock().first().cloned() {
+        start_video_playback(s, rel.id);
+    }
+}
+
+fn refresh_queue_ui(s: &AppState) {
+    let items: Vec<QueueItemData> = s
+        .play_queue
+        .lock()
+        .iter()
+        .map(|v| QueueItemData {
+            id: SharedString::from(v.id.as_str()),
+            title: SharedString::from(v.title.as_str()),
+            channel: SharedString::from(v.channel.as_str()),
+            duration: SharedString::from(v.duration.as_str()),
+        })
+        .collect();
+    let ui_c = s.ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(app) = ui_c.upgrade() {
+            app.set_queue_items(ModelRc::from(Rc::new(VecModel::from(items))));
+        }
+    });
 }
 
 fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
@@ -137,8 +564,15 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
 
     let s = state.clone();
     ui.on_search_requested(move |query| {
+        let q = query.to_string();
+        if !q.trim().is_empty() && s.history_enabled.load(Ordering::Relaxed) {
+            let _ = s.db.record_search(&q);
+            if let Some(app) = s.ui.upgrade() {
+                refresh_search_history_ui(&app, &s.db);
+            }
+        }
         let filter = s.ui.upgrade().map(|a| a.get_search_filter()).unwrap_or(0);
-        spawn_search(s.clone(), query.to_string(), filter);
+        spawn_search(s.clone(), q, filter);
     });
 
     let s = state.clone();
@@ -152,15 +586,25 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
     });
 
     let s = state.clone();
+    ui.on_remove_search_history(move |query| {
+        let _ = s.db.remove_search_history(&query.to_string());
+        if let Some(app) = s.ui.upgrade() {
+            refresh_search_history_ui(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
     ui.on_open_channel(move |channel_name| {
         let name = channel_name.to_string();
         if name.trim().is_empty() {
             return;
         }
+        let is_sub = s.db.is_subscribed(&name);
         if let Some(app) = s.ui.upgrade() {
             app.set_player_open(false);
             app.set_channel_open(true);
             app.set_channel_loading(true);
+            app.set_channel_subscribed(is_sub);
             app.set_active_channel(ChannelProfileData {
                 id: SharedString::default(),
                 name: SharedString::from(name.as_str()),
@@ -182,6 +626,7 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
                         map.insert(v.id.clone(), v.clone());
                     }
                 }
+                let sub_now = sc.db.is_subscribed(&profile.name);
                 let (avatar_buf, banner_buf, thumbs) = tokio::join!(
                     sc.client.fetch_image(&profile.avatar_url),
                     sc.client.fetch_image(&profile.banner_url),
@@ -192,6 +637,7 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
                 let ui_c = sc.ui.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = ui_c.upgrade() {
+                        app.set_channel_subscribed(sub_now);
                         app.set_active_channel(ChannelProfileData {
                             id: SharedString::from(profile.id.as_str()),
                             name: SharedString::from(profile.name.as_str()),
@@ -219,6 +665,43 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
             }
         });
     });
+
+    let s = state.clone();
+    ui.on_toggle_subscribe_channel(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let ch = app.get_active_channel();
+            let name = ch.name.to_string();
+            if name.trim().is_empty() {
+                return;
+            }
+            if let Ok(now_sub) = s.db.toggle_subscription(&ch.id.to_string(), &name, &ch.handle.to_string()) {
+                app.set_channel_subscribed(now_sub);
+                app.set_subscriptions_count(s.db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
+            }
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_subscribe_current_video(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let ch_name = app.get_current_video().channel.to_string();
+            if ch_name.trim().is_empty() {
+                return;
+            }
+            if let Ok(now_sub) = s.db.toggle_subscription("", &ch_name, "") {
+                app.set_current_video_subscribed(now_sub);
+                app.set_subscriptions_count(s.db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
+                show_player_toast(
+                    &s,
+                    if now_sub {
+                        format!("Subscribed to {ch_name}")
+                    } else {
+                        format!("Unsubscribed from {ch_name}")
+                    },
+                );
+            }
+        }
+    });
 }
 
 fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
@@ -227,17 +710,29 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
 
     let s = state.clone();
     ui.on_close_player(move || {
+        save_current_resume_position(&s);
         s.engine.send(PlayerCommand::Stop);
+        s.active_video_id.lock().clear();
         if let Some(app) = s.ui.upgrade() {
+            if app.get_is_fullscreen() {
+                app.set_is_fullscreen(false);
+                app.window().set_fullscreen(false);
+            }
             app.set_player_open(false);
             app.set_is_playing(false);
             app.set_dock_folded(false);
             app.set_player_status(SharedString::default());
+            app.set_active_caption_text(SharedString::default());
+            app.set_up_next_countdown(0);
+            app.set_up_next_title(SharedString::default());
         }
     });
 
     let s = state.clone();
-    ui.on_toggle_play_pause(move || s.engine.send(PlayerCommand::TogglePause));
+    ui.on_toggle_play_pause(move || {
+        save_current_resume_position(&s);
+        s.engine.send(PlayerCommand::TogglePause);
+    });
 
     let s = state.clone();
     ui.on_toggle_mute(move || {
@@ -245,6 +740,62 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
             let next = !app.get_is_muted();
             app.set_is_muted(next);
             s.engine.send(PlayerCommand::SetMuted(next));
+        }
+    });
+
+    let s = state.clone();
+    ui.on_set_volume(move |vol| {
+        let clamped = vol.clamp(0.0, 1.0);
+        if let Some(app) = s.ui.upgrade() {
+            app.set_volume(clamped);
+            if app.get_is_muted() && clamped > 0.01 {
+                app.set_is_muted(false);
+                s.engine.send(PlayerCommand::SetMuted(false));
+            }
+            save_theme_settings(&app, &s.db);
+        }
+        s.engine.send(PlayerCommand::SetVolume(clamped));
+    });
+
+    let s = state.clone();
+    ui.on_cycle_speed(move || {
+        let next_speed = {
+            let mut idx = s.speed_idx.lock();
+            *idx = (*idx + 1) % SPEED_STEPS.len();
+            SPEED_STEPS[*idx]
+        };
+        let label = if (next_speed - 1.0).abs() < 0.01 {
+            "1×".to_string()
+        } else if (next_speed - 2.0).abs() < 0.01 {
+            "2×".to_string()
+        } else {
+            format!("{next_speed}×")
+        };
+        if let Some(app) = s.ui.upgrade() {
+            app.set_speed_label(SharedString::from(label.as_str()));
+        }
+        s.engine.send(PlayerCommand::SetSpeed(next_speed));
+        show_player_toast(&s, format!("Playback speed: {label}"));
+    });
+
+    let s = state.clone();
+    ui.on_toggle_captions(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_captions_enabled();
+            app.set_captions_enabled(next);
+            s.captions_enabled.store(next, Ordering::Relaxed);
+            if !next {
+                app.set_active_caption_text(SharedString::default());
+            }
+            save_theme_settings(&app, &s.db);
+            show_player_toast(
+                &s,
+                if next {
+                    "Captions: On".to_string()
+                } else {
+                    "Captions: Off".to_string()
+                },
+            );
         }
     });
 
@@ -258,16 +809,106 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
     });
 
     let s = state.clone();
+    ui.on_toggle_fullscreen(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_is_fullscreen();
+            app.set_is_fullscreen(next);
+            app.window().set_fullscreen(next);
+        }
+    });
+
+    let s = state.clone();
     ui.on_seek_relative(move |delta| s.engine.send(PlayerCommand::SeekDeltaSecs(delta as f64)));
 
     let s = state.clone();
     ui.on_seek_ratio(move |ratio| s.engine.send(PlayerCommand::SeekPercent(ratio)));
 
     let s = state.clone();
+    ui.on_seek_to_secs(move |secs| s.engine.send(PlayerCommand::SeekToSecs(secs.max(0) as f64)));
+
+    let s = state.clone();
+    ui.on_scrub_hover(move |ratio| {
+        let dur_secs = s.engine.snapshot().duration_secs.max(1.0);
+        let hover_secs = (ratio.clamp(0.0, 1.0) as f64) * dur_secs;
+        let chapter_title = {
+            let chaps = s.active_chapters.lock();
+            chaps
+                .iter()
+                .rev()
+                .find(|c| hover_secs >= c.start_secs as f64)
+                .map(|c| c.title.clone())
+                .unwrap_or_default()
+        };
+        if let Some(app) = s.ui.upgrade() {
+            app.set_hover_chapter_title(SharedString::from(chapter_title.as_str()));
+        }
+    });
+
+    let s = state.clone();
     ui.on_toggle_like(move || apply_vote(&s, 1));
 
     let s = state.clone();
     ui.on_toggle_dislike(move || apply_vote(&s, -1));
+
+    let s = state.clone();
+    ui.on_add_to_queue(move |vid| {
+        let id = vid.to_string();
+        let meta = s.video_cache.lock().get(&id).cloned().unwrap_or(VideoMetadata {
+            id: id.clone(),
+            title: format!("Video {id}"),
+            channel: String::new(),
+            duration: String::new(),
+            views: String::new(),
+            published: String::new(),
+            category: String::new(),
+            thumbnail_url: String::new(),
+            description: String::new(),
+        });
+        {
+            let mut q = s.play_queue.lock();
+            if !q.iter().any(|v| v.id == meta.id) {
+                q.push(meta.clone());
+            }
+        }
+        refresh_queue_ui(&s);
+        show_player_toast(&s, format!("Queued: {}", meta.title));
+    });
+
+    let s = state.clone();
+    ui.on_remove_from_queue(move |idx| {
+        let i = idx.max(0) as usize;
+        {
+            let mut q = s.play_queue.lock();
+            if i < q.len() {
+                q.remove(i);
+            }
+        }
+        refresh_queue_ui(&s);
+    });
+
+    let s = state.clone();
+    ui.on_clear_queue(move || {
+        s.play_queue.lock().clear();
+        refresh_queue_ui(&s);
+    });
+
+    let s = state.clone();
+    ui.on_play_next_in_queue(move || {
+        if let Some(app) = s.ui.upgrade() {
+            app.set_up_next_countdown(0);
+            app.set_up_next_title(SharedString::default());
+        }
+        play_next_video(s.clone());
+    });
+
+    let s = state.clone();
+    ui.on_cancel_up_next(move || {
+        s.up_next_canceled.store(true, Ordering::Relaxed);
+        if let Some(app) = s.ui.upgrade() {
+            app.set_up_next_countdown(0);
+            app.set_up_next_title(SharedString::default());
+        }
+    });
 
     let s = state.clone();
     ui.on_select_quality(move |itag| {
@@ -278,6 +919,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
         let Some(fmt) = manifest.formats.iter().find(|f| f.itag == itag as u32) else { return };
         let Some(url) = fmt.url.clone() else { return };
 
+        let cur_pos_secs = s.engine.snapshot().position_ms as f64 / 1000.0;
         app.set_selected_quality(SharedString::from(fmt.quality_label.as_str()));
         app.set_selected_itag(itag);
         *s.active_video_url.lock() = Some(url.clone());
@@ -304,6 +946,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
             user_agent: manifest.user_agent,
             client_used: manifest.client_used,
             audio_only: app.get_audio_only(),
+            start_secs: (cur_pos_secs >= 3.0).then_some(cur_pos_secs),
         });
     });
 
@@ -316,6 +959,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
         let i = idx.max(0) as usize;
         let Some(track) = manifest.audio_tracks.get(i) else { return };
 
+        let cur_pos_secs = s.engine.snapshot().position_ms as f64 / 1000.0;
         *s.active_audio_idx.lock() = i;
         app.set_selected_audio_label(SharedString::from(track.label.as_str()));
 
@@ -338,6 +982,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
             user_agent: manifest.user_agent,
             client_used: manifest.client_used,
             audio_only: app.get_audio_only(),
+            start_secs: (cur_pos_secs >= 3.0).then_some(cur_pos_secs),
         });
     });
 
@@ -345,6 +990,10 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
     let s = state.clone();
     ui.on_open_pip(move || {
         if let (Some(app), Some(pip_win)) = (s.ui.upgrade(), s.pip.upgrade()) {
+            if app.get_is_fullscreen() {
+                app.set_is_fullscreen(false);
+                app.window().set_fullscreen(false);
+            }
             pip_win.set_video_frame(app.get_video_frame());
             pip_win.set_video_title(app.get_current_video().title);
             pip_win.set_is_playing(app.get_is_playing());
@@ -370,6 +1019,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
 
     let s = state.clone();
     pip.on_close_pip(move || {
+        save_current_resume_position(&s);
         s.pip_open.store(false, Ordering::Relaxed);
         s.engine.send(PlayerCommand::Stop);
         if let Some(pip_win) = s.pip.upgrade() {
@@ -446,7 +1096,28 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
     let s = state.clone();
     ui.on_open_playlist(move |playlist_id| {
         if let Ok(items) = s.db.list_playlist_videos(&playlist_id.to_string()) {
-            if let Some(first) = items.first() {
+            if let Some((first, rest)) = items.split_first() {
+                // Enqueue the rest of the playlist into active Play Queue!
+                {
+                    let cache = s.video_cache.lock();
+                    let mut q = s.play_queue.lock();
+                    q.clear();
+                    for vid in rest {
+                        let meta = cache.get(vid).cloned().unwrap_or(VideoMetadata {
+                            id: vid.clone(),
+                            title: format!("Playlist Video ({vid})"),
+                            channel: String::new(),
+                            duration: String::new(),
+                            views: String::new(),
+                            published: String::new(),
+                            category: String::new(),
+                            thumbnail_url: String::new(),
+                            description: String::new(),
+                        });
+                        q.push(meta);
+                    }
+                }
+                refresh_queue_ui(&s);
                 if let Some(app) = s.ui.upgrade() {
                     app.invoke_play_video(SharedString::from(first.as_str()));
                 }
@@ -454,11 +1125,85 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
         }
     });
 
+    // Batch Playlist Downloader (Video 1080p or Audio-Only M4A)
+    let s = state.clone();
+    ui.on_download_playlist(move |playlist_id, audio_only| {
+        if let Ok(items) = s.db.list_playlist_videos(&playlist_id.to_string()) {
+            let quality = if audio_only { "Audio" } else { "1080p" };
+            for vid in items {
+                let meta = s.video_cache.lock().get(&vid).cloned();
+                s.downloads.enqueue(vid, meta, quality.to_string());
+            }
+            if let Some(app) = s.ui.upgrade() {
+                app.set_active_tab(3); // Jump straight to Downloads tab to monitor batch progress
+            }
+        }
+    });
+
+    // Settings Toggles
     let s = state.clone();
     ui.on_toggle_ambient_mode(move || {
         if let Some(app) = s.ui.upgrade() {
             let next = !app.get_ambient_mode();
             app.set_ambient_mode(next);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_sponsorblock(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_sponsorblock_enabled();
+            app.set_sponsorblock_enabled(next);
+            s.sponsorblock_enabled.store(next, Ordering::Relaxed);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_resume_playback(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_resume_playback();
+            app.set_resume_playback(next);
+            s.resume_playback.store(next, Ordering::Relaxed);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_autoplay_up_next(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_autoplay_up_next();
+            app.set_autoplay_up_next(next);
+            s.autoplay_up_next.store(next, Ordering::Relaxed);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_set_caption_font_size(move |sz| {
+        if let Some(app) = s.ui.upgrade() {
+            app.set_caption_font_size(sz.clamp(14, 24));
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_minimize_to_tray(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_minimize_to_tray();
+            app.set_minimize_to_tray(next);
+            s.minimize_to_tray.store(next, Ordering::Relaxed);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_history_enabled(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_history_enabled();
+            app.set_history_enabled(next);
+            s.history_enabled.store(next, Ordering::Relaxed);
             save_theme_settings(&app, &s.db);
         }
     });
@@ -475,6 +1220,29 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
         if let Some(app) = s.ui.upgrade() {
             apply_windows_glass(&app, &mode.to_string());
             save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_dock_size_changed(move |w, h| {
+        if let Some(app) = s.ui.upgrade() {
+            app.set_dock_width(w.clamp(440, 960));
+            app.set_dock_height(h.clamp(44, 84));
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_clear_all_history(move || {
+        let _ = s.db.clear_watch_history();
+        let _ = s.db.clear_search_history();
+        let _ = s.db.clear_all_resume_positions();
+        if let Some(app) = s.ui.upgrade() {
+            app.set_watched_count(0);
+            refresh_search_history_ui(&app, &s.db);
+            app.set_settings_status(SharedString::from(
+                "Watch history, search history, and resume timestamps cleared.",
+            ));
         }
     });
 
@@ -506,16 +1274,35 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
 }
 
 fn start_video_playback(s: AppState, vid: String) {
+    save_current_resume_position(&s);
+    *s.active_video_id.lock() = vid.clone();
+    s.active_sponsors.lock().clear();
+    s.skipped_sponsors.lock().clear();
+    s.active_captions.lock().clear();
+    s.active_chapters.lock().clear();
+    s.active_related.lock().clear();
+    s.up_next_canceled.store(false, Ordering::Relaxed);
+
     if let Some(app) = s.ui.upgrade() {
         if let Some(meta) = s.video_cache.lock().get(&vid).cloned() {
             app.set_current_video(to_video_card(&meta, Image::default(), false));
             app.set_duration_text(SharedString::from(meta.duration.as_str()));
+            app.set_current_video_subscribed(s.db.is_subscribed(&meta.channel));
         }
         app.set_audio_only(false);
         app.set_video_frame(Image::default());
+        app.set_video_description(SharedString::default());
         app.set_playback_progress(0.0);
+        app.set_duration_secs(0);
         app.set_current_time_text(SharedString::from("0:00"));
+        app.set_active_chapter_title(SharedString::default());
+        app.set_hover_chapter_title(SharedString::default());
+        app.set_active_caption_text(SharedString::default());
+        app.set_up_next_countdown(0);
+        app.set_up_next_title(SharedString::default());
         app.set_selected_itag(0);
+        app.set_sponsor_segments(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
+        app.set_video_chapters(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
         app.set_related_videos(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
         app.set_player_status(SharedString::from("Resolving YouTube stream..."));
         app.set_dock_folded(true);
@@ -581,7 +1368,7 @@ fn start_video_playback(s: AppState, vid: String) {
             }
         };
 
-        // Prefer 720p adaptive H.264 MP4 + Original AAC audio for GPU decode
+        // Prefer 720p adaptive H.264 MP4 + Original AAC audio for hardware decode
         let chosen_video = (!manifest.audio_tracks.is_empty())
             .then(|| {
                 manifest
@@ -636,13 +1423,51 @@ fn start_video_playback(s: AppState, vid: String) {
         *s.active_audio_idx.lock() = 0;
         s.manifest_cache.lock().insert(vid.clone(), manifest.clone());
 
-        let meta = s
+        let mut meta = s
             .video_cache
             .lock()
             .get(&vid)
             .cloned()
             .unwrap_or_else(|| manifest.metadata.clone());
-        let _ = s.db.record_watch(&meta.id, &meta.title, &meta.channel);
+        if meta.description.is_empty() {
+            meta.description = manifest.metadata.description.clone();
+        }
+        if meta.duration.is_empty() {
+            meta.duration = manifest.metadata.duration.clone();
+        }
+        if meta.channel.is_empty() {
+            meta.channel = manifest.metadata.channel.clone();
+        }
+        if meta.title.is_empty() {
+            meta.title = manifest.metadata.title.clone();
+        }
+
+        if s.history_enabled.load(Ordering::Relaxed) {
+            let _ = s.db.record_watch(
+                &meta.id,
+                &meta.title,
+                &meta.channel,
+                &meta.duration,
+                &meta.thumbnail_url,
+            );
+        }
+
+        let dur_secs = parse_duration_to_secs(&meta.duration).max(1.0);
+        let chapters = parse_description_chapters(&meta.description, dur_secs);
+        *s.active_chapters.lock() = chapters.clone();
+
+        // Resume Where You Left Off
+        let resume_secs = if s.resume_playback.load(Ordering::Relaxed) {
+            s.db.get_resume_position(&vid)
+                .filter(|&sec| sec >= 5.0 && (dur_secs <= 15.0 || sec < dur_secs * 0.94))
+        } else {
+            None
+        };
+        if let Some(sec) = resume_secs {
+            let m = (sec as u64) / 60;
+            let rem = (sec as u64) % 60;
+            show_player_toast(&s, format!("Resumed at {m}:{rem:02}"));
+        }
 
         if let Some(track_url) = manifest.playback_tracking_url.clone() {
             let c = s.client.clone();
@@ -664,6 +1489,7 @@ fn start_video_playback(s: AppState, vid: String) {
                 user_agent: manifest.user_agent.clone(),
                 client_used: manifest.client_used.clone(),
                 audio_only: false,
+                start_secs: resume_secs,
             });
         } else {
             let ui_c = s.ui.clone();
@@ -705,12 +1531,20 @@ fn start_video_playback(s: AppState, vid: String) {
             })
             .collect();
 
+        let ui_chapters = map_chapters(&chapters, dur_secs);
+        let is_sub = s.db.is_subscribed(&meta.channel);
+        let description_text = meta.description.clone();
+
         let thumb_buf = s.client.fetch_image(&meta.thumbnail_url).await;
         let watched = s.db.watch_history_count().unwrap_or(0) as i32;
         let ui_c = s.ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = ui_c.upgrade() {
                 app.set_current_video(to_video_card(&meta, buf_to_image(thumb_buf), false));
+                app.set_video_description(SharedString::from(description_text.as_str()));
+                app.set_current_video_subscribed(is_sub);
+                app.set_duration_secs(dur_secs.round() as i32);
+                app.set_video_chapters(ModelRc::from(Rc::new(VecModel::from(ui_chapters))));
                 app.set_selected_quality(SharedString::from(quality_label.as_str()));
                 app.set_selected_itag(itag);
                 app.set_current_formats(ModelRc::from(Rc::new(VecModel::from(ui_formats))));
@@ -728,7 +1562,47 @@ fn start_video_playback(s: AppState, vid: String) {
             }
         });
 
-        // 3. Load Up Next + Likes/Comments concurrently in background
+        // 3. Concurrently load SponsorBlock segments
+        let s_sb = s.clone();
+        let vid_sb = vid.clone();
+        tokio::spawn(async move {
+            let segs = s_sb.client.fetch_sponsorblock_segments(&vid_sb).await;
+            if segs.is_empty() {
+                return;
+            }
+            if *s_sb.active_video_id.lock() != vid_sb {
+                return;
+            }
+            *s_sb.active_sponsors.lock() = segs.clone();
+            let d = s_sb.engine.snapshot().duration_secs.max(dur_secs);
+            let ui_segs = map_sponsor_segments(&segs, d);
+            let ui_c = s_sb.ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = ui_c.upgrade() {
+                    app.set_sponsor_segments(ModelRc::from(Rc::new(VecModel::from(ui_segs))));
+                }
+            });
+        });
+
+        // 4. Concurrently load Closed Captions (prefer English)
+        if let Some(cap_track) = manifest
+            .caption_tracks
+            .iter()
+            .find(|c| c.language_code.starts_with("en"))
+            .or_else(|| manifest.caption_tracks.first())
+            .cloned()
+        {
+            let s_cap = s.clone();
+            let vid_cap = vid.clone();
+            tokio::spawn(async move {
+                let cues = s_cap.client.fetch_captions(&cap_track.base_url).await;
+                if *s_cap.active_video_id.lock() == vid_cap {
+                    *s_cap.active_captions.lock() = cues;
+                }
+            });
+        }
+
+        // 5. Load Up Next + Likes/Comments concurrently in background
         let s_rel = s.clone();
         let vid_rel = vid.clone();
         tokio::spawn(async move {
@@ -739,6 +1613,9 @@ fn start_video_playback(s: AppState, vid: String) {
                     for v in &related {
                         map.insert(v.id.clone(), v.clone());
                     }
+                }
+                if *s_rel.active_video_id.lock() == vid_rel {
+                    *s_rel.active_related.lock() = related.clone();
                 }
                 let thumbs = s_rel.client.fetch_thumbnails_parallel(&related).await;
                 let pairs: Vec<(VideoMetadata, DecodedImage)> =
@@ -832,7 +1709,6 @@ fn spawn_search(s: AppState, query: String, filter_idx: i32) {
             }
         }
 
-        // Push metadata immediately while thumbnails download in parallel
         let init_v = videos.clone();
         let init_c = channels.clone();
         let ui_imm = s.ui.clone();
@@ -864,18 +1740,47 @@ fn spawn_search(s: AppState, query: String, filter_idx: i32) {
 fn spawn_topic_feed(s: AppState, topic_idx: i32) {
     s.rt.clone().spawn(async move {
         let videos = match topic_idx {
-            1 => s.client.search("official music videos trending").await,
-            2 => s.client.search("gaming gameplay trailers 2026").await,
-            3 => s.client.search("technology hardware reviews science").await,
-            4 => s.client.search("4k hdr cinema documentary nature").await,
-            5 => s.client.search("video podcast full episode interview").await,
+            1 => {
+                // Local Subscriptions Feed (no Google account required)
+                let subs = s.db.list_subscriptions().unwrap_or_default();
+                let names: Vec<String> = subs.into_iter().map(|sub| sub.name).collect();
+                s.client.fetch_subscriptions_feed(&names).await
+            }
+            2 => {
+                // Local Watch History Feed
+                let hist = s.db.recent_watch_history(48).unwrap_or_default();
+                hist.into_iter()
+                    .map(|h| VideoMetadata {
+                        id: h.video_id.clone(),
+                        title: h.title,
+                        channel: h.channel,
+                        duration: h.duration,
+                        views: "Watched".to_string(),
+                        published: String::new(),
+                        category: "History".to_string(),
+                        thumbnail_url: if h.thumbnail_url.is_empty() {
+                            format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", h.video_id)
+                        } else {
+                            h.thumbnail_url
+                        },
+                        description: String::new(),
+                    })
+                    .collect()
+            }
+            3 => s.client.search("official music videos trending").await.unwrap_or_default(),
+            4 => s.client.search("gaming gameplay trailers 2026").await.unwrap_or_default(),
+            5 => s.client.search("technology hardware reviews science").await.unwrap_or_default(),
+            6 => s.client.search("4k hdr cinema documentary nature").await.unwrap_or_default(),
+            7 => s.client.search("video podcast full episode interview").await.unwrap_or_default(),
             _ => {
                 let history = s.db.recent_watch_history(12).unwrap_or_default();
                 let affinities = s.db.channel_affinities().unwrap_or_default();
-                s.client.recommend_for_user(&history, &affinities).await
+                s.client
+                    .recommend_for_user(&history, &affinities)
+                    .await
+                    .unwrap_or_default()
             }
-        }
-        .unwrap_or_default();
+        };
 
         {
             let mut map = s.video_cache.lock();
@@ -912,6 +1817,30 @@ fn spawn_topic_feed(s: AppState, topic_idx: i32) {
             }
         });
     });
+}
+
+fn map_sponsor_segments(segs: &[SponsorSegment], dur_secs: f64) -> Vec<SponsorSegmentData> {
+    let total = dur_secs.max(1.0);
+    segs.iter()
+        .map(|seg| SponsorSegmentData {
+            start_ratio: (seg.start_secs / total).clamp(0.0, 1.0) as f32,
+            end_ratio: (seg.end_secs / total).clamp(0.0, 1.0) as f32,
+            category: SharedString::from(seg.category.as_str()),
+        })
+        .collect()
+}
+
+fn map_chapters(chaps: &[VideoChapter], dur_secs: f64) -> Vec<ChapterData> {
+    let total = dur_secs.max(1.0);
+    chaps
+        .iter()
+        .map(|c| ChapterData {
+            title: SharedString::from(c.title.as_str()),
+            time_text: SharedString::from(c.time_text.as_str()),
+            start_secs: c.start_secs as i32,
+            ratio: (c.start_secs as f64 / total).clamp(0.0, 1.0) as f32,
+        })
+        .collect()
 }
 
 fn apply_vote(s: &AppState, target: i32) {
@@ -958,6 +1887,16 @@ fn save_theme_settings(app: &AppWindow, db: &Database) {
         preset_index: app.global::<Theme>().get_preset_index(),
         vibrancy_mode: app.global::<Theme>().get_vibrancy_mode().to_string(),
         ambient_mode: app.get_ambient_mode(),
+        dock_width: app.get_dock_width(),
+        dock_height: app.get_dock_height(),
+        sponsorblock_enabled: app.get_sponsorblock_enabled(),
+        resume_playback: app.get_resume_playback(),
+        minimize_to_tray: app.get_minimize_to_tray(),
+        history_enabled: app.get_history_enabled(),
+        autoplay_up_next: app.get_autoplay_up_next(),
+        captions_enabled: app.get_captions_enabled(),
+        caption_font_size: app.get_caption_font_size(),
+        volume: app.get_volume(),
     }
     .save(db);
 }
@@ -988,6 +1927,13 @@ fn apply_windows_glass(ui: &AppWindow, mode: &str) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (ui, mode);
+    }
+}
+
+fn refresh_search_history_ui(app: &AppWindow, db: &Database) {
+    if let Ok(list) = db.list_search_history(8) {
+        let model: Vec<SharedString> = list.into_iter().map(SharedString::from).collect();
+        app.set_search_history(ModelRc::from(Rc::new(VecModel::from(model))));
     }
 }
 

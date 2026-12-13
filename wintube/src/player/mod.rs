@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use slint::{SharedString, Weak};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -30,6 +31,7 @@ pub enum PlayerCommand {
         user_agent: String,
         client_used: String,
         audio_only: bool,
+        start_secs: Option<f64>,
     },
     PlayLocalFile {
         path: String,
@@ -38,14 +40,37 @@ pub enum PlayerCommand {
     TogglePause,
     SeekPercent(f32),
     SeekDeltaSecs(f64),
+    SeekToSecs(f64),
     SetMuted(bool),
+    SetVolume(f32),
+    SetSpeed(f32),
     SetAudioOnly(bool),
     Stop,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PlaybackSnapshot {
+    pub active: bool,
+    pub position_ms: u64,
+    pub duration_secs: f64,
+    pub paused: bool,
+    pub eof: bool,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone)]
+struct TelemetryRefs {
+    duration_secs: Arc<Mutex<f64>>,
+    position_ms: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
+    eof: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 pub struct VideoEngine {
     tx: mpsc::UnboundedSender<PlayerCommand>,
+    #[cfg(target_os = "windows")]
+    telemetry: Arc<Mutex<Option<TelemetryRefs>>>,
 }
 
 impl VideoEngine {
@@ -55,9 +80,15 @@ impl VideoEngine {
         ui_weak: Weak<AppWindow>,
         pip_weak: Weak<PipWindow>,
         pip_open: Arc<AtomicBool>,
+        initial_volume: f32,
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<PlayerCommand>();
         let proxy = LocalMediaProxy::start(&rt, innertube.http_client().clone(), innertube).ok();
+
+        #[cfg(target_os = "windows")]
+        let telemetry: Arc<Mutex<Option<TelemetryRefs>>> = Arc::new(Mutex::new(None));
+        #[cfg(target_os = "windows")]
+        let tel_loop = telemetry.clone();
 
         struct ActiveSession {
             proxy_ids: Vec<u64>,
@@ -86,6 +117,8 @@ impl VideoEngine {
                 mf: None,
             };
             let mut muted = false;
+            let mut volume = initial_volume.clamp(0.0, 1.0);
+            let mut speed = 1.0f32;
             let mut audio_only = false;
             let session_gen = Arc::new(AtomicU64::new(0));
 
@@ -102,9 +135,14 @@ impl VideoEngine {
                         user_agent,
                         client_used,
                         audio_only: req_audio_only,
+                        start_secs,
                     } => {
                         let gen_id = session_gen.fetch_add(1, Ordering::AcqRel) + 1;
                         session.stop(&proxy);
+                        #[cfg(target_os = "windows")]
+                        {
+                            *tel_loop.lock() = None;
+                        }
                         audio_only = req_audio_only;
 
                         set_ui_playing(&ui_weak, true, "Connecting GPU stream...");
@@ -176,23 +214,45 @@ impl VideoEngine {
                                     );
                                 }
                             });
-                            session.mf = Some(mf_backend::spawn_mf_playback(
+                            let handles = mf_backend::spawn_mf_playback(
                                 proxied_video,
                                 video_stream_ref,
                                 proxied_audio,
                                 rt_handle.clone(),
                                 audio_only,
                                 muted,
+                                volume,
+                                speed,
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
                                 on_fail,
-                            ));
+                            );
+                            if let Some(secs) = start_secs {
+                                if secs >= 3.0 {
+                                    handles.request_seek((secs * 1000.0) as u64);
+                                }
+                            }
+                            *tel_loop.lock() = Some(TelemetryRefs {
+                                duration_secs: handles.duration_secs.clone(),
+                                position_ms: handles.position_ms.clone(),
+                                paused: handles.paused.clone(),
+                                eof: handles.eof.clone(),
+                            });
+                            session.mf = Some(handles);
                         }
 
                         #[cfg(not(target_os = "windows"))]
                         {
-                            let _ = (gen_id, proxied_video, video_stream_ref, proxied_audio);
+                            let _ = (
+                                gen_id,
+                                proxied_video,
+                                video_stream_ref,
+                                proxied_audio,
+                                start_secs,
+                                volume,
+                                speed,
+                            );
                             set_ui_playing(
                                 &ui_weak,
                                 false,
@@ -207,6 +267,10 @@ impl VideoEngine {
                     } => {
                         let gen_id = session_gen.fetch_add(1, Ordering::AcqRel) + 1;
                         session.stop(&proxy);
+                        #[cfg(target_os = "windows")]
+                        {
+                            *tel_loop.lock() = None;
+                        }
                         audio_only = req_audio_only;
 
                         if !Path::new(&path).exists() {
@@ -244,18 +308,27 @@ impl VideoEngine {
                                     );
                                 }
                             });
-                            session.mf = Some(mf_backend::spawn_mf_playback(
+                            let handles = mf_backend::spawn_mf_playback(
                                 vid_src,
                                 None,
                                 aud_src,
                                 rt_handle.clone(),
                                 audio_only || is_audio_file,
                                 muted,
+                                volume,
+                                speed,
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
                                 on_fail,
-                            ));
+                            );
+                            *tel_loop.lock() = Some(TelemetryRefs {
+                                duration_secs: handles.duration_secs.clone(),
+                                position_ms: handles.position_ms.clone(),
+                                paused: handles.paused.clone(),
+                                eof: handles.eof.clone(),
+                            });
+                            session.mf = Some(handles);
                         }
 
                         #[cfg(not(target_os = "windows"))]
@@ -312,11 +385,39 @@ impl VideoEngine {
                         let _ = delta;
                     }
 
+                    PlayerCommand::SeekToSecs(secs) => {
+                        #[cfg(target_os = "windows")]
+                        if let Some(h) = &session.mf {
+                            let dur_ms = (*h.duration_secs.lock() * 1000.0).max(1000.0);
+                            let target = (secs.max(0.0) * 1000.0).clamp(0.0, dur_ms) as u64;
+                            h.request_seek(target);
+                            update_ui_seek(&ui_weak, target, dur_ms);
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = secs;
+                    }
+
                     PlayerCommand::SetMuted(m) => {
                         muted = m;
                         #[cfg(target_os = "windows")]
                         if let Some(h) = &session.mf {
                             h.muted.store(m, Ordering::Relaxed);
+                        }
+                    }
+
+                    PlayerCommand::SetVolume(v) => {
+                        volume = v.clamp(0.0, 1.0);
+                        #[cfg(target_os = "windows")]
+                        if let Some(h) = &session.mf {
+                            h.volume_bits.store(volume.to_bits(), Ordering::Relaxed);
+                        }
+                    }
+
+                    PlayerCommand::SetSpeed(s) => {
+                        speed = s.clamp(0.5, 2.0);
+                        #[cfg(target_os = "windows")]
+                        if let Some(h) = &session.mf {
+                            h.speed_bits.store(speed.to_bits(), Ordering::Relaxed);
                         }
                     }
 
@@ -331,16 +432,40 @@ impl VideoEngine {
                     PlayerCommand::Stop => {
                         session_gen.fetch_add(1, Ordering::AcqRel);
                         session.stop(&proxy);
+                        #[cfg(target_os = "windows")]
+                        {
+                            *tel_loop.lock() = None;
+                        }
                     }
                 }
             }
         });
 
-        Self { tx }
+        Self {
+            tx,
+            #[cfg(target_os = "windows")]
+            telemetry,
+        }
     }
 
     pub fn send(&self, cmd: PlayerCommand) {
         let _ = self.tx.send(cmd);
+    }
+
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(t) = self.telemetry.lock().as_ref() {
+                return PlaybackSnapshot {
+                    active: true,
+                    position_ms: t.position_ms.load(Ordering::Relaxed),
+                    duration_secs: *t.duration_secs.lock(),
+                    paused: t.paused.load(Ordering::Relaxed),
+                    eof: t.eof.load(Ordering::Acquire),
+                };
+            }
+        }
+        PlaybackSnapshot::default()
     }
 }
 
@@ -368,4 +493,3 @@ fn update_ui_seek(ui_weak: &Weak<AppWindow>, target_ms: u64, dur_ms: f64) {
         }
     });
 }
-

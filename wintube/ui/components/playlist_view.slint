@@ -8,6 +8,7 @@ export component PlaylistManagerView inherits VerticalLayout {
 
     callback create-playlist(string);
     callback open-playlist(string);
+    callback download-playlist(string, bool); // (playlist_id, audio_only)
     callback delete-playlist(string);
 
     spacing: 18px;
@@ -88,10 +89,10 @@ export component PlaylistManagerView inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
 
                     Rectangle {
-                        width: 104px;
+                        width: 102px;
                         height: 34px;
                         border-radius: 8px;
                         background: Theme.accent-soft;
@@ -114,7 +115,53 @@ export component PlaylistManagerView inherits VerticalLayout {
                     }
 
                     Rectangle {
-                        width: 72px;
+                        width: 112px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: dlv-ta.has-hover ? #ffffff22 : #ffffff12;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+                        dlv-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.download-playlist(pl.id, false); }
+                        }
+                        Text {
+                            text: "↓ Save Video";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 110px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: dla-ta.has-hover ? #ffffff22 : #ffffff12;
+                        border-width: 1px;
+                        border-color: Theme.border-hairline;
+                        dla-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.download-playlist(pl.id, true); }
+                        }
+                        Text {
+                            text: "♪ Save Audio";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 68px;
                         height: 34px;
                         border-radius: 8px;
                         background: #ffffff0e;

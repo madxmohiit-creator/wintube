@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -114,8 +114,11 @@ pub struct MfSessionHandles {
     pub position_ms: Arc<AtomicU64>,
     pub paused: Arc<AtomicBool>,
     pub muted: Arc<AtomicBool>,
+    pub volume_bits: Arc<AtomicU32>,
+    pub speed_bits: Arc<AtomicU32>,
     pub audio_only: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
+    pub eof: Arc<AtomicBool>,
     pub video_seek_ms: Arc<AtomicI64>,
     pub audio_seek_ms: Arc<AtomicI64>,
     pub seek_gen: Arc<AtomicU64>,
@@ -123,6 +126,7 @@ pub struct MfSessionHandles {
 
 impl MfSessionHandles {
     pub fn request_seek(&self, target_ms: u64) {
+        self.eof.store(false, Ordering::Relaxed);
         self.seek_gen.fetch_add(1, Ordering::AcqRel);
         self.position_ms.store(target_ms, Ordering::Relaxed);
         self.video_seek_ms.store(target_ms as i64, Ordering::Release);
@@ -637,6 +641,8 @@ pub(crate) fn spawn_mf_playback(
     rt_handle: tokio::runtime::Handle,
     initial_audio_only: bool,
     initial_muted: bool,
+    initial_volume: f32,
+    initial_speed: f32,
     ui_weak: Weak<AppWindow>,
     pip_weak: Weak<PipWindow>,
     pip_open: Arc<AtomicBool>,
@@ -647,8 +653,11 @@ pub(crate) fn spawn_mf_playback(
     let position_ms = Arc::new(AtomicU64::new(0));
     let paused = Arc::new(AtomicBool::new(false));
     let muted = Arc::new(AtomicBool::new(initial_muted));
+    let volume_bits = Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()));
+    let speed_bits = Arc::new(AtomicU32::new(initial_speed.clamp(0.5, 2.0).to_bits()));
     let audio_only = Arc::new(AtomicBool::new(initial_audio_only));
     let stop = Arc::new(AtomicBool::new(false));
+    let eof = Arc::new(AtomicBool::new(false));
     let video_seek_ms = Arc::new(AtomicI64::new(-1));
     let audio_seek_ms = Arc::new(AtomicI64::new(-1));
     let seek_gen = Arc::new(AtomicU64::new(0));
@@ -666,8 +675,11 @@ pub(crate) fn spawn_mf_playback(
         let a_pos = position_ms.clone();
         let a_paused = paused.clone();
         let a_muted = muted.clone();
+        let a_vol = volume_bits.clone();
+        let a_speed = speed_bits.clone();
         let a_only = audio_only.clone();
         let a_stop = stop.clone();
+        let a_eof = eof.clone();
         let a_seek = audio_seek_ms.clone();
         let a_clk = audio_clock_ms.clone();
         let a_clk_active = audio_clock_active.clone();
@@ -683,10 +695,13 @@ pub(crate) fn spawn_mf_playback(
                 a_pos,
                 a_paused,
                 a_muted,
+                a_vol,
+                a_speed,
                 a_only,
                 has_video,
                 a_vid_frames,
                 a_stop,
+                a_eof,
                 a_seek,
                 a_clk,
                 a_clk_active,
@@ -699,8 +714,10 @@ pub(crate) fn spawn_mf_playback(
         let (frame_tx, frame_rx) = sync_channel::<MfReadyFrame>(6);
 
         let pres_paused = paused.clone();
+        let pres_speed = speed_bits.clone();
         let pres_audio_only = audio_only.clone();
         let pres_stop = stop.clone();
+        let pres_eof = eof.clone();
         let pres_audio_clock = audio_clock_ms.clone();
         let pres_audio_active = audio_clock_active.clone();
         let pres_pos = position_ms.clone();
@@ -711,8 +728,8 @@ pub(crate) fn spawn_mf_playback(
         std::thread::spawn(move || {
             let _timer = HighResTimerGuard::enable();
             let frame_pending = Arc::new(AtomicBool::new(false));
-            let mut wall_origin = Instant::now();
-            let mut paused_accum = Duration::ZERO;
+            let mut last_wall_tick = Instant::now();
+            let mut wall_clock_ms: f64 = 0.0;
             let mut base_pts: Option<u64> = None;
             let mut last_gen: u64 = 0;
             let mut last_sec: u64 = u64::MAX;
@@ -733,35 +750,30 @@ pub(crate) fn spawn_mf_playback(
                 }
 
                 if pres_paused.load(Ordering::Relaxed) {
-                    let t0 = Instant::now();
                     while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(8));
                     }
-                    paused_accum += t0.elapsed();
+                    last_wall_tick = Instant::now();
                     if pres_stop.load(Ordering::Relaxed) {
                         break;
                     }
                 }
 
-                let anchor_pts = match base_pts {
-                    Some(b) => b,
-                    None => {
-                        if has_audio_stream && !pres_audio_active.load(Ordering::Acquire) {
-                            let wait_start = Instant::now();
-                            while !pres_audio_active.load(Ordering::Acquire)
-                                && !pres_stop.load(Ordering::Relaxed)
-                                && wait_start.elapsed() < Duration::from_millis(350)
-                            {
-                                std::thread::sleep(Duration::from_millis(4));
-                            }
+                if base_pts.is_none() {
+                    if has_audio_stream && !pres_audio_active.load(Ordering::Acquire) {
+                        let wait_start = Instant::now();
+                        while !pres_audio_active.load(Ordering::Acquire)
+                            && !pres_stop.load(Ordering::Relaxed)
+                            && wait_start.elapsed() < Duration::from_millis(350)
+                        {
+                            std::thread::sleep(Duration::from_millis(4));
                         }
-                        wall_origin = Instant::now();
-                        paused_accum = Duration::ZERO;
-                        set_ui_status(&pres_ui, "");
-                        base_pts = Some(frame.pts_ms);
-                        frame.pts_ms
                     }
-                };
+                    last_wall_tick = Instant::now();
+                    wall_clock_ms = frame.pts_ms as f64;
+                    set_ui_status(&pres_ui, "");
+                    base_pts = Some(frame.pts_ms);
+                }
 
                 loop {
                     if pres_stop.load(Ordering::Relaxed) {
@@ -771,24 +783,24 @@ pub(crate) fn spawn_mf_playback(
                         continue 'frames;
                     }
                     if pres_paused.load(Ordering::Relaxed) {
-                        let t0 = Instant::now();
                         while pres_paused.load(Ordering::Relaxed)
                             && !pres_stop.load(Ordering::Relaxed)
                         {
                             std::thread::sleep(Duration::from_millis(8));
                         }
-                        paused_accum += t0.elapsed();
+                        last_wall_tick = Instant::now();
                         continue;
                     }
 
                     let now_ms = if pres_audio_active.load(Ordering::Acquire) {
                         pres_audio_clock.load(Ordering::Relaxed)
                     } else {
-                        anchor_pts
-                            + wall_origin
-                                .elapsed()
-                                .saturating_sub(paused_accum)
-                                .as_millis() as u64
+                        let dt = last_wall_tick.elapsed().as_secs_f64() * 1000.0;
+                        last_wall_tick = Instant::now();
+                        let speed = f32::from_bits(pres_speed.load(Ordering::Relaxed))
+                            .clamp(0.5, 2.0) as f64;
+                        wall_clock_ms += dt * speed;
+                        wall_clock_ms as u64
                     };
 
                     if frame.pts_ms <= now_ms {
@@ -804,8 +816,8 @@ pub(crate) fn spawn_mf_playback(
 
                     let wait_ms = frame.pts_ms - now_ms;
                     if wait_ms > 2_500 {
-                        wall_origin = Instant::now();
-                        paused_accum = Duration::ZERO;
+                        last_wall_tick = Instant::now();
+                        wall_clock_ms = frame.pts_ms as f64;
                         base_pts = Some(frame.pts_ms);
                         break;
                     }
@@ -882,6 +894,12 @@ pub(crate) fn spawn_mf_playback(
                     pending.store(false, Ordering::Release);
                 });
             }
+            if !has_audio_stream
+                && !pres_stop.load(Ordering::Relaxed)
+                && pres_vid_frames.load(Ordering::Relaxed) > 0
+            {
+                pres_eof.store(true, Ordering::Release);
+            }
         });
 
         let v_dur = duration_secs.clone();
@@ -918,8 +936,11 @@ pub(crate) fn spawn_mf_playback(
         position_ms,
         paused,
         muted,
+        volume_bits,
+        speed_bits,
         audio_only,
         stop,
+        eof,
         video_seek_ms,
         audio_seek_ms,
         seek_gen,
@@ -1247,10 +1268,13 @@ fn run_mf_audio_thread(
     position_shared: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    volume_bits: Arc<AtomicU32>,
+    speed_bits: Arc<AtomicU32>,
     audio_only: Arc<AtomicBool>,
     has_video: bool,
     video_frames_rendered: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
+    eof: Arc<AtomicBool>,
     pending_seek_ms: Arc<AtomicI64>,
     audio_clock_ms: Arc<AtomicU64>,
     audio_clock_active: Arc<AtomicBool>,
@@ -1276,6 +1300,8 @@ fn run_mf_audio_thread(
         audio_clock_active,
         paused.clone(),
         muted,
+        volume_bits,
+        speed_bits.clone(),
     )?;
 
     let audio_idx = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -1283,6 +1309,7 @@ fn run_mf_audio_thread(
     let mut adapted: Vec<f32> = Vec::with_capacity(8192);
     let mut skip_until_ms: Option<u64> = None;
     let mut last_ui_quarter: u64 = u64::MAX;
+    let mut reached_eos = false;
 
     while !stop.load(Ordering::Relaxed) {
         let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
@@ -1290,7 +1317,7 @@ fn run_mf_audio_thread(
             let target_ms = req_seek as u64;
             let target_100ns = (target_ms as i64).saturating_mul(10_000);
             sink.ring.clear();
-            sink.played_samples.store(0, Ordering::Relaxed);
+            sink.clock_accum_us.store(0, Ordering::Relaxed);
             sink.base_ms.store(target_ms, Ordering::Relaxed);
             audio_clock_ms.store(target_ms, Ordering::Relaxed);
             unsafe {
@@ -1336,6 +1363,7 @@ fn run_mf_audio_thread(
             }
         }
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
+            reached_eos = true;
             break;
         }
         let Some(sample) = sample_opt else { continue };
@@ -1346,7 +1374,7 @@ fn run_mf_audio_thread(
                 continue;
             }
             skip_until_ms = None;
-            sink.played_samples.store(0, Ordering::Relaxed);
+            sink.clock_accum_us.store(0, Ordering::Relaxed);
             sink.base_ms.store(pts_ms, Ordering::Relaxed);
             audio_clock_ms.store(pts_ms, Ordering::Relaxed);
         }
@@ -1364,10 +1392,14 @@ fn run_mf_audio_thread(
                         raw.chunks_exact(4)
                             .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
                     );
+                    let speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0) as f64;
+                    let eff_src_rate = ((src_rate.max(8_000) as f64) * speed)
+                        .round()
+                        .clamp(4_000.0, 384_000.0) as u32;
                     adapt_pcm(
                         &pcm_scratch,
                         src_channels.max(1),
-                        src_rate.max(8_000),
+                        eff_src_rate,
                         sink.dst_channels,
                         sink.dst_rate,
                         &mut adapted,
@@ -1399,6 +1431,19 @@ fn run_mf_audio_thread(
                     }
                 });
             }
+        }
+    }
+
+    if reached_eos && !stop.load(Ordering::Relaxed) {
+        let drain_start = Instant::now();
+        while sink.ring.len() > 0
+            && !stop.load(Ordering::Relaxed)
+            && drain_start.elapsed() < Duration::from_millis(1200)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !stop.load(Ordering::Relaxed) {
+            eof.store(true, Ordering::Release);
         }
     }
 

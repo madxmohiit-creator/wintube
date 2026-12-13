@@ -10,18 +10,18 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::sync::RwLock;
 
 use super::models::{
-    AudioTrackOption, ChannelProfile, PlayerManifest, StreamFormat, VideoComment, VideoEngagement,
-    VideoMetadata,
+    AudioTrackOption, CaptionCue, ChannelProfile, PlayerManifest, SponsorSegment, StreamFormat,
+    VideoComment, VideoEngagement, VideoMetadata,
 };
 use super::parser::{
     collect_channel_renderers, collect_short_renderers, collect_video_renderers,
-    extract_comments_from_next, extract_embedded_json, extract_json_string_field,
-    find_channel_renderer, find_comment_count_text, find_comments_continuation_token,
-    find_like_button_title, format_compact_count, format_seconds, normalize_https_url,
-    parse_compact_count, parse_hls_audio_tracks, parse_relative_age_minutes, read_text,
-    url_encode_query,
+    extract_caption_tracks, extract_comments_from_next, extract_embedded_json,
+    extract_json_string_field, find_channel_renderer, find_comment_count_text,
+    find_comments_continuation_token, find_like_button_title, format_compact_count, format_seconds,
+    normalize_https_url, parse_compact_count, parse_hls_audio_tracks, parse_relative_age_minutes,
+    read_text, url_encode_query,
 };
-use crate::storage::db::WatchHistoryEntry;
+use crate::storage::db::{StoredSubscription, WatchHistoryEntry};
 
 pub type DecodedImage = Option<SharedPixelBuffer<Rgba8Pixel>>;
 
@@ -1143,6 +1143,8 @@ impl InnerTubeClient {
             ))
         });
 
+        let caption_tracks = extract_caption_tracks(&response);
+
         Ok(PlayerManifest {
             metadata,
             playability_status,
@@ -1152,7 +1154,159 @@ impl InnerTubeClient {
             playback_tracking_url,
             formats,
             audio_tracks,
+            caption_tracks,
         })
+    }
+
+    /// Queries SponsorBlock public API for skip segments (sponsor, intro, outro, selfpromo, interaction).
+    pub async fn fetch_sponsorblock_segments(&self, video_id: &str) -> Vec<SponsorSegment> {
+        let url = format!(
+            "https://sponsor.ajay.app/api/skipSegments?videoID={video_id}&categories=%5B%22sponsor%22%2C%22intro%22%2C%22outro%22%2C%22selfpromo%22%2C%22interaction%22%5D"
+        );
+        let Ok(resp) = self
+            .http
+            .get(url)
+            .header("User-Agent", DESKTOP_UA)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(arr) = resp.json::<Value>().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(items) = arr.as_array() {
+            for item in items {
+                let category = item["category"].as_str().unwrap_or("sponsor").to_string();
+                if let Some(seg) = item["segment"].as_array() {
+                    if seg.len() >= 2 {
+                        let start = seg[0].as_f64().unwrap_or(0.0);
+                        let end = seg[1].as_f64().unwrap_or(0.0);
+                        if end > start + 0.8 {
+                            out.push(SponsorSegment {
+                                category,
+                                start_secs: start,
+                                end_secs: end,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            a.start_secs
+                .partial_cmp(&b.start_secs)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out
+    }
+
+    /// Downloads timed captions in YouTube `json3` format for native glass subtitle rendering.
+    pub async fn fetch_captions(&self, base_url: &str) -> Vec<CaptionCue> {
+        if base_url.is_empty() {
+            return Vec::new();
+        }
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        let url = if base_url.contains("fmt=") {
+            base_url.to_string()
+        } else {
+            format!("{base_url}{sep}fmt=json3")
+        };
+        let Ok(resp) = self
+            .http
+            .get(&url)
+            .header("User-Agent", DESKTOP_UA)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(json) = resp.json::<Value>().await else {
+            return Vec::new();
+        };
+        let mut cues = Vec::new();
+        if let Some(events) = json["events"].as_array() {
+            for ev in events {
+                let Some(start_ms) = ev["tStartMs"].as_u64() else {
+                    continue;
+                };
+                let dur_ms = ev["dDurationMs"].as_u64().unwrap_or(3200).max(500);
+                let Some(segs) = ev["segs"].as_array() else {
+                    continue;
+                };
+                let text: String = segs
+                    .iter()
+                    .filter_map(|s| s["utf8"].as_str())
+                    .collect::<String>()
+                    .replace('\n', " ")
+                    .trim()
+                    .to_string();
+                if !text.is_empty() {
+                    cues.push(CaptionCue {
+                        start_ms,
+                        end_ms: start_ms.saturating_add(dur_ms),
+                        text,
+                    });
+                }
+            }
+        }
+        cues
+    }
+
+    /// Aggregates latest uploads across locally subscribed channels without requiring Google sign-in.
+    pub async fn fetch_subscriptions_feed(
+        &self,
+        subs: &[StoredSubscription],
+    ) -> Vec<VideoMetadata> {
+        if subs.is_empty() {
+            return Vec::new();
+        }
+        let queries: Vec<String> = subs
+            .iter()
+            .take(8)
+            .map(|s| {
+                if s.id.starts_with("UC") && s.id.len() == 24 {
+                    s.id.clone()
+                } else {
+                    s.name.clone()
+                }
+            })
+            .collect();
+
+        let batches: Vec<Vec<VideoMetadata>> = stream::iter(queries.into_iter().map(|q| async move {
+            self.fetch_channel(&q)
+                .await
+                .map(|(_, vids)| vids)
+                .unwrap_or_default()
+        }))
+        .buffered(4)
+        .collect()
+        .await;
+
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        for round in 0..8 {
+            for batch in &batches {
+                if let Some(v) = batch.get(round) {
+                    if seen.insert(v.id.clone()) {
+                        merged.push(v.clone());
+                        if merged.len() >= 32 {
+                            return merged;
+                        }
+                    }
+                }
+            }
+        }
+        merged
     }
 }
 

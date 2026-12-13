@@ -1,16 +1,41 @@
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData } from "types.slint";
+import {
+    AudioTrackData,
+    ChannelCardData,
+    ChannelProfileData,
+    ChapterData,
+    CommentData,
+    DownloadItemData,
+    PlaylistData,
+    QueueItemData,
+    SponsorSegmentData,
+    StreamFormatData,
+    VideoCardData,
+} from "types.slint";
 import { FloatingDock } from "components/floating_dock.slint";
-import { DynamicVideoGrid } from "components/video_grid.slint";
-import { VideoPlayerView } from "components/video_player.slint";
+import { DynamicVideoGrid, SkeletonChannelRow } from "components/video_grid.slint";
+import { PlayerStage, VideoPlayerView } from "components/video_player.slint";
 import { ChannelView } from "components/channel_view.slint";
 import { DownloadManagerView } from "components/download_manager.slint";
 import { DownloadQualityBubble } from "components/download_quality_sheet.slint";
 import { PlaylistManagerView } from "components/playlist_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 export { PipWindow } from "components/pip_window.slint";
-export { Theme, AudioTrackData, ChannelCardData, VideoCardData, ChannelProfileData, StreamFormatData, CommentData, PlaylistData, DownloadItemData }
+export {
+    Theme,
+    AudioTrackData,
+    ChannelCardData,
+    ChannelProfileData,
+    ChapterData,
+    CommentData,
+    DownloadItemData,
+    PlaylistData,
+    QueueItemData,
+    SponsorSegmentData,
+    StreamFormatData,
+    VideoCardData,
+}
 
 export component AppWindow inherits Window {
     title: "WinTube";
@@ -24,17 +49,32 @@ export component AppWindow inherits Window {
     in-out property <bool> player-open: false;
     in-out property <bool> channel-open: false;
     in-out property <bool> channel-loading: false;
+    in-out property <bool> channel-subscribed: false;
     in-out property <bool> is-loading: true;
     in-out property <bool> dock-folded: false;
+    in-out property <int> dock-width: 632;
+    in-out property <int> dock-height: 58;
+
+    // Settings toggles (explicit user defaults)
     in-out property <bool> ambient-mode: true;
+    in-out property <bool> sponsorblock-enabled: true;
+    in-out property <bool> resume-playback: true;
+    in-out property <bool> autoplay-up-next: true;
+    in-out property <bool> captions-enabled: false;
+    in-out property <int> caption-font-size: 18;
+    in-out property <bool> minimize-to-tray: false;
+    in-out property <bool> history-enabled: true;
+
     in-out property <color> ambient-color: #e11d48;
     in-out property <string> search-query: "";
     in-out property <int> search-filter: 0; // 0 = Most Relevant, 1 = Latest First, 2 = Channels, 3 = Shorts
-    in-out property <int> active-topic: 0; // 0 = For You, 1 = Music, 2 = Gaming, 3 = Technology, 4 = 4K Cinema, 5 = Podcasts
+    in-out property <int> active-topic: 0; // 0 = For You, 1 = Subscriptions, 2 = History, 3 = Music, 4 = Gaming, 5 = Technology, 6 = 4K Cinema, 7 = Podcasts
     in-out property <int> active-downloads: 0;
     in-out property <int> watched-count: 0;
+    in-out property <int> subscriptions-count: 0;
     in-out property <string> settings-status: "";
     in-out property <string> player-status: "";
+    in-out property <string> player-toast: "";
 
     // GTA-style Circular Radial Wheel Hold -> Slide -> Release state
     property <bool> dl-bubble-open: false;
@@ -51,25 +91,41 @@ export component AppWindow inherits Window {
     in property <[VideoCardData]> home-videos;
     in property <[VideoCardData]> search-results;
     in property <[ChannelCardData]> search-channels;
+    in property <[string]> search-history;
     in property <ChannelProfileData> active-channel;
     in property <[VideoCardData]> channel-videos;
     in property <[PlaylistData]> playlists;
     in property <[DownloadItemData]> downloads;
 
+    // Player & Metadata state
     in property <VideoCardData> current-video;
+    in property <string> video-description: "";
+    in-out property <bool> current-video-subscribed: false;
     in property <image> video-frame;
     in property <bool> is-playing: false;
     in property <bool> is-muted: false;
+    in-out property <float> volume: 1.0;
+    in-out property <string> speed-label: "1×";
+    in-out property <string> active-caption-text: "";
     in-out property <bool> audio-only: false;
     in-out property <bool> theater-mode: false;
+    in-out property <bool> is-fullscreen: false;
     in property <float> playback-progress: 0.0;
+    in property <int> duration-secs: 0;
     in property <string> current-time-text: "0:00";
     in property <string> duration-text: "0:00";
+    in property <string> active-chapter-title: "";
+    in property <string> hover-chapter-title: "";
     in property <string> selected-quality: "HD MP4";
     in property <int> selected-itag: 0;
     in property <[StreamFormatData]> current-formats;
     in property <string> selected-audio-label: "Original";
     in property <[AudioTrackData]> current-audio-tracks;
+    in property <[SponsorSegmentData]> sponsor-segments;
+    in property <[ChapterData]> video-chapters;
+    in property <[QueueItemData]> queue-items;
+    in property <int> up-next-countdown: 0;
+    in property <string> up-next-title: "";
     in-out property <string> like-count-text: "";
     in-out property <string> dislike-count-text: "";
     in-out property <float> like-ratio: 0.92;
@@ -83,17 +139,32 @@ export component AppWindow inherits Window {
     callback select-topic(int);
     callback search-requested(string);
     callback search-filter-changed(int);
+    callback remove-search-history(string);
     callback play-video(string);
     callback close-player();
     callback open-channel(string);
+    callback toggle-subscribe-channel();
+    callback toggle-subscribe-current-video();
     callback toggle-play-pause();
     callback toggle-mute();
+    callback set-volume(float);
+    callback cycle-speed();
+    callback toggle-captions();
+    callback set-caption-font-size(int);
     callback toggle-audio-only();
+    callback toggle-fullscreen();
     callback toggle-like();
     callback toggle-dislike();
     callback toggle-ambient-mode();
+    callback toggle-sponsorblock();
+    callback toggle-resume-playback();
+    callback toggle-autoplay-up-next();
+    callback toggle-minimize-to-tray();
+    callback toggle-history-enabled();
     callback seek-relative(int);
     callback seek-ratio(float);
+    callback seek-to-secs(int);
+    callback scrub-hover(float);
     callback select-quality(int);
     callback select-audio-track(int);
     callback open-pip();
@@ -104,9 +175,17 @@ export component AppWindow inherits Window {
     callback create-playlist(string);
     callback add-to-playlist(string);
     callback open-playlist(string);
+    callback download-playlist(string, bool);
     callback delete-playlist(string);
+    callback add-to-queue(string);
+    callback remove-from-queue(int);
+    callback clear-queue();
+    callback play-next-in-queue();
+    callback cancel-up-next();
     callback theme-preset-changed(int);
     callback vibrancy-mode-changed(string);
+    callback dock-size-changed(int, int);
+    callback clear-all-history();
     callback reset-algorithm-cache();
     callback clear-media-cache();
 
@@ -222,12 +301,20 @@ export component AppWindow inherits Window {
                     root.toggle-mute();
                     return accept;
                 }
+                if event.text == "c" && root.player-open {
+                    root.toggle-captions();
+                    return accept;
+                }
                 if event.text == "p" && root.player-open {
                     root.open-pip();
                     return accept;
                 }
                 if event.text == "t" && root.player-open {
                     root.theater-mode = !root.theater-mode;
+                    return accept;
+                }
+                if event.text == "f" && root.player-open {
+                    root.toggle-fullscreen();
                     return accept;
                 }
                 if event.text == "1" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 0; root.dock-folded = false; return accept; }
@@ -237,6 +324,7 @@ export component AppWindow inherits Window {
                 if event.text == "5" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 4; root.dock-folded = false; return accept; }
                 if event.text == Key.Escape {
                     if (root.dl-bubble-open) { root.dl-hold-cancel(); return accept; }
+                    if (root.player-open && root.is-fullscreen) { root.toggle-fullscreen(); return accept; }
                     if (root.player-open) { root.close-player(); return accept; }
                     if (root.channel-open) { root.channel-open = false; return accept; }
                 }
@@ -273,22 +361,39 @@ export component AppWindow inherits Window {
 
                     if root.player-open: VideoPlayerView {
                         current-video: root.current-video;
+                        video-description: root.video-description;
+                        is-subscribed: root.current-video-subscribed;
                         video-frame: root.video-frame;
                         is-playing: root.is-playing;
                         is-muted: root.is-muted;
+                        volume: root.volume;
+                        speed-label: root.speed-label;
+                        captions-enabled: root.captions-enabled;
+                        caption-font-size: root.caption-font-size;
+                        active-caption-text: root.active-caption-text;
                         audio-only: root.audio-only;
                         theater-mode <=> root.theater-mode;
+                        is-fullscreen: root.is-fullscreen;
                         ambient-mode: root.ambient-mode;
                         ambient-color: root.ambient-color;
                         progress: root.playback-progress;
+                        duration-secs: root.duration-secs;
                         current-time-text: root.current-time-text;
                         duration-text: root.duration-text;
+                        active-chapter-title: root.active-chapter-title;
+                        hover-chapter-title: root.hover-chapter-title;
                         selected-quality: root.selected-quality;
                         selected-itag: root.selected-itag;
                         formats: root.current-formats;
                         selected-audio-label: root.selected-audio-label;
                         audio-tracks: root.current-audio-tracks;
                         player-status: root.player-status;
+                        toast-text: root.player-toast;
+                        sponsor-segments: root.sponsor-segments;
+                        chapters: root.video-chapters;
+                        queue-items: root.queue-items;
+                        up-next-countdown: root.up-next-countdown;
+                        up-next-title: root.up-next-title;
                         available-width: main-scroll.width;
                         like-count-text: root.like-count-text;
                         dislike-count-text: root.dislike-count-text;
@@ -301,11 +406,18 @@ export component AppWindow inherits Window {
 
                         toggle-play => { root.toggle-play-pause(); }
                         toggle-mute => { root.toggle-mute(); }
+                        set-volume(v) => { root.set-volume(v); }
+                        cycle-speed => { root.cycle-speed(); }
+                        toggle-captions => { root.toggle-captions(); }
                         toggle-audio-only => { root.toggle-audio-only(); }
+                        toggle-fullscreen => { root.toggle-fullscreen(); }
                         toggle-like => { root.toggle-like(); }
                         toggle-dislike => { root.toggle-dislike(); }
+                        toggle-subscribe => { root.toggle-subscribe-current-video(); }
                         seek-relative(s) => { root.seek-relative(s); }
                         seek-ratio(r) => { root.seek-ratio(r); }
+                        seek-to-secs(s) => { root.seek-to-secs(s); }
+                        scrub-hover(r) => { root.scrub-hover(r); }
                         select-quality(itag) => { root.select-quality(itag); }
                         select-audio-track(idx) => { root.select-audio-track(idx); }
                         open-pip => { root.open-pip(); }
@@ -315,6 +427,11 @@ export component AppWindow inherits Window {
                         download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
                         download-hold-cancel => { root.dl-hold-cancel(); }
                         add-to-playlist => { root.add-to-playlist(root.current-video.id); }
+                        add-to-queue(id) => { root.add-to-queue(id); }
+                        remove-from-queue(idx) => { root.remove-from-queue(idx); }
+                        clear-queue => { root.clear-queue(); }
+                        play-next-in-queue => { root.play-next-in-queue(); }
+                        cancel-up-next => { root.cancel-up-next(); }
                         open-channel(ch) => {
                             root.close-player();
                             root.open-channel(ch);
@@ -330,33 +447,36 @@ export component AppWindow inherits Window {
                         channel: root.active-channel;
                         videos: root.channel-videos;
                         is-loading: root.channel-loading;
+                        is-subscribed: root.channel-subscribed;
                         columns: root.grid-columns;
                         close-channel => { root.channel-open = false; }
+                        toggle-subscribe => { root.toggle-subscribe-channel(); }
                         play-video(id) => { root.play-video(id); }
                         download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
                         download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
                         download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
                         download-hold-cancel => { root.dl-hold-cancel(); }
                         add-to-playlist(id) => { root.add-to-playlist(id); }
+                        add-to-queue(id) => { root.add-to-queue(id); }
                     }
 
                     if !root.player-open && !root.channel-open && root.active-tab == 0: VerticalLayout {
                         spacing: 14px;
                         alignment: start;
 
-                        // Single-Row Unified Home Bar (Categories + Reset Feed on left, Compact Search + Refresh on right)
+                        // Single-Row Unified Home Bar (Categories + Subscriptions + History on left, Compact Search + Refresh on right)
                         HorizontalLayout {
                             height: 38px;
                             alignment: space-between;
-                            spacing: 12px;
+                            spacing: 10px;
 
                             HorizontalLayout {
-                                spacing: 7px;
+                                spacing: 6px;
                                 alignment: start;
 
-                                for topic-label[t-idx] in ["For You", "Music", "Gaming", "Technology", "4K Cinema", "Podcasts"]: Rectangle {
+                                for topic-label[t-idx] in ["For You", "Subscriptions", "History", "Music", "Gaming", "Technology", "4K Cinema", "Podcasts"]: Rectangle {
                                     height: 34px;
-                                    width: Math.max(76px, topic-row.preferred-width);
+                                    width: Math.max(70px, topic-row.preferred-width);
                                     border-radius: 10px;
                                     background: root.active-topic == t-idx ? Theme.accent : (topic-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
                                     border-width: 1px;
@@ -377,8 +497,8 @@ export component AppWindow inherits Window {
                                     topic-row := HorizontalLayout {
                                         width: 100%;
                                         height: 100%;
-                                        padding-left: 13px;
-                                        padding-right: 13px;
+                                        padding-left: 11px;
+                                        padding-right: 11px;
                                         alignment: center;
 
                                         Text {
@@ -390,31 +510,6 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-
-                                if root.watched-count > 0 && root.active-topic == 0: Rectangle {
-                                    height: 34px;
-                                    width: 92px;
-                                    border-radius: 10px;
-                                    background: rst-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
-                                    border-width: 1px;
-                                    border-color: Theme.border-hairline;
-
-                                    rst-ta := TouchArea {
-                                        width: 100%;
-                                        height: 100%;
-                                        mouse-cursor: pointer;
-                                        clicked => { root.reset-algorithm-cache(); }
-                                    }
-
-                                    Text {
-                                        text: "Reset Feed";
-                                        color: rst-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
                             }
 
                             HorizontalLayout {
@@ -422,7 +517,7 @@ export component AppWindow inherits Window {
                                 alignment: end;
 
                                 LineEdit {
-                                    width: 268px;
+                                    width: 236px;
                                     height: 34px;
                                     placeholder-text: "Search YouTube...";
                                     text <=> root.search-query;
@@ -469,13 +564,18 @@ export component AppWindow inherits Window {
                             items: root.home-videos;
                             columns: root.grid-columns;
                             is-loading: root.is-loading;
-                            empty-message: "Unable to load feed. Check your connection or click Retry Feed.";
+                            empty-message: root.active-topic == 1
+                                ? "No local subscriptions yet. Click + Subscribe on any channel or video to build your private feed."
+                                : root.active-topic == 2
+                                    ? "Your local watch history is empty. Watch any video to see it here."
+                                    : "Unable to load feed. Check your connection or click Retry Feed.";
                             play-video(id) => { root.play-video(id); }
                             download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
                             download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
                             download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
                             download-hold-cancel => { root.dl-hold-cancel(); }
                             add-to-playlist(id) => { root.add-to-playlist(id); }
+                            add-to-queue(id) => { root.add-to-queue(id); }
                             open-channel(ch) => { root.open-channel(ch); }
                             refresh-requested => { root.refresh-home(); }
                         }
@@ -563,8 +663,85 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Recent Local Search History Chips
+                        if root.search-history.length > 0: HorizontalLayout {
+                            height: 30px;
+                            spacing: 7px;
+                            alignment: start;
+
+                            Text {
+                                text: "Recent:";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            for hist-q in root.search-history: Rectangle {
+                                height: 28px;
+                                width: Math.min(200px, Math.max(66px, hq-row.preferred-width));
+                                border-radius: 14px;
+                                background: hq-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+                                border-width: 1px;
+                                border-color: hq-ta.has-hover ? Theme.accent : Theme.border-hairline;
+
+                                hq-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.search-query = hist-q;
+                                        root.search-requested(hist-q);
+                                    }
+                                }
+
+                                hq-row := HorizontalLayout {
+                                    height: 100%;
+                                    padding-left: 10px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: hist-q;
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 9px;
+                                        background: hq-rm.has-hover ? #ef444444 : transparent;
+                                        hq-rm := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.remove-search-history(hist-q); }
+                                        }
+                                        Text {
+                                            text: "×";
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if root.search-filter == 2: VerticalLayout {
                             spacing: 10px;
+
+                            if root.is-loading: VerticalLayout {
+                                spacing: 10px;
+                                for sk-ch in 5: SkeletonChannelRow {
+                                    delay-ms: sk-ch * 120;
+                                }
+                            }
 
                             if !root.is-loading && root.search-channels.length == 0: Text {
                                 text: "Search any YouTube channel name above.";
@@ -572,65 +749,69 @@ export component AppWindow inherits Window {
                                 font-size: 13px;
                             }
 
-                            for ch in root.search-channels: Rectangle {
-                                height: 82px;
-                                border-radius: Theme.radius-md;
-                                background: ch-row-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
-                                border-width: 1px;
-                                border-color: Theme.border-hairline;
+                            if !root.is-loading: VerticalLayout {
+                                spacing: 10px;
 
-                                ch-row-ta := TouchArea {
-                                    width: 100%;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.open-channel(ch.id != "" ? ch.id : ch.name);
-                                    }
-                                }
+                                for ch in root.search-channels: Rectangle {
+                                    height: 82px;
+                                    border-radius: Theme.radius-md;
+                                    background: ch-row-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
 
-                                HorizontalLayout {
-                                    width: 100%;
-                                    height: 100%;
-                                    padding: 14px;
-                                    spacing: 14px;
-                                    alignment: start;
-
-                                    Rectangle {
-                                        width: 54px;
-                                        height: 54px;
-                                        border-radius: 27px;
-                                        background: #ffffff14;
-                                        clip: true;
-
-                                        Image {
-                                            width: 100%;
-                                            height: 100%;
-                                            source: ch.avatar;
-                                            image-fit: cover;
+                                    ch-row-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.open-channel(ch.id != "" ? ch.id : ch.name);
                                         }
                                     }
 
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 3px;
-                                        alignment: center;
+                                    HorizontalLayout {
+                                        width: 100%;
+                                        height: 100%;
+                                        padding: 14px;
+                                        spacing: 14px;
+                                        alignment: start;
 
-                                        Text {
-                                            text: ch.name;
-                                            color: Theme.text-primary;
-                                            font-size: 15px;
-                                            font-weight: 700;
+                                        Rectangle {
+                                            width: 54px;
+                                            height: 54px;
+                                            border-radius: 27px;
+                                            background: #ffffff14;
+                                            clip: true;
+
+                                            Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: ch.avatar;
+                                                image-fit: cover;
+                                            }
                                         }
-                                        Text {
-                                            text: ch.handle + (ch.handle != "" && ch.subscribers != "" ? " · " : "") + ch.subscribers;
-                                            color: Theme.text-secondary;
-                                            font-size: 12px;
-                                        }
-                                        if ch.description != "": Text {
-                                            text: ch.description;
-                                            color: Theme.text-secondary;
-                                            font-size: 11px;
-                                            overflow: elide;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: ch.name;
+                                                color: Theme.text-primary;
+                                                font-size: 15px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: ch.handle + (ch.handle != "" && ch.subscribers != "" ? " · " : "") + ch.subscribers;
+                                                color: Theme.text-secondary;
+                                                font-size: 12px;
+                                            }
+                                            if ch.description != "": Text {
+                                                text: ch.description;
+                                                color: Theme.text-secondary;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
                                         }
                                     }
                                 }
@@ -711,6 +892,7 @@ export component AppWindow inherits Window {
                             download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
                             download-hold-cancel => { root.dl-hold-cancel(); }
                             add-to-playlist(id) => { root.add-to-playlist(id); }
+                            add-to-queue(id) => { root.add-to-queue(id); }
                             open-channel(ch) => { root.open-channel(ch); }
                             refresh-requested => { root.search-requested(root.search-query); }
                         }
@@ -720,6 +902,7 @@ export component AppWindow inherits Window {
                         playlists: root.playlists;
                         create-playlist(name) => { root.create-playlist(name); }
                         open-playlist(id) => { root.open-playlist(id); }
+                        download-playlist(id, audio-only) => { root.download-playlist(id, audio-only); }
                         delete-playlist(id) => { root.delete-playlist(id); }
                     }
 
@@ -733,8 +916,18 @@ export component AppWindow inherits Window {
 
                     if !root.player-open && !root.channel-open && root.active-tab == 4: SettingsView {
                         ambient-mode: root.ambient-mode;
+                        sponsorblock-enabled: root.sponsorblock-enabled;
+                        resume-playback: root.resume-playback;
+                        autoplay-up-next: root.autoplay-up-next;
+                        captions-enabled: root.captions-enabled;
+                        caption-font-size: root.caption-font-size;
+                        minimize-to-tray: root.minimize-to-tray;
+                        history-enabled: root.history-enabled;
                         watched-count: root.watched-count;
+                        subscriptions-count: root.subscriptions-count;
                         status-message: root.settings-status;
+                        dock-width: root.dock-width;
+                        dock-height: root.dock-height;
 
                         select-preset(idx) => {
                             Theme.preset-index = idx;
@@ -744,25 +937,34 @@ export component AppWindow inherits Window {
                             Theme.vibrancy-mode = mode;
                             root.vibrancy-mode-changed(mode);
                         }
-                        toggle-ambient-mode => {
-                            root.toggle-ambient-mode();
+                        toggle-ambient-mode => { root.toggle-ambient-mode(); }
+                        toggle-sponsorblock => { root.toggle-sponsorblock(); }
+                        toggle-resume-playback => { root.toggle-resume-playback(); }
+                        toggle-autoplay-up-next => { root.toggle-autoplay-up-next(); }
+                        toggle-captions => { root.toggle-captions(); }
+                        set-caption-font-size(sz) => { root.set-caption-font-size(sz); }
+                        toggle-minimize-to-tray => { root.toggle-minimize-to-tray(); }
+                        toggle-history-enabled => { root.toggle-history-enabled(); }
+                        dock-size-changed(w, h) => {
+                            root.dock-width = w;
+                            root.dock-height = h;
+                            root.dock-size-changed(w, h);
                         }
-                        reset-algorithm-cache => {
-                            root.reset-algorithm-cache();
-                        }
-                        clear-media-cache => {
-                            root.clear-media-cache();
-                        }
+                        clear-all-history => { root.clear-all-history(); }
+                        reset-algorithm-cache => { root.reset-algorithm-cache(); }
+                        clear-media-cache => { root.clear-media-cache(); }
                     }
                 }
             }
 
-            FloatingDock {
+            if !(root.player-open && root.is-fullscreen): FloatingDock {
                 x: (parent.width - self.width) / 2;
                 y: parent.height - self.height - 18px;
                 active-tab: root.active-tab;
                 folded <=> root.dock-folded;
                 active-downloads: root.active-downloads;
+                dock-width: root.dock-width * 1px;
+                dock-height: root.dock-height * 1px;
 
                 tab-selected(idx) => {
                     if (root.player-open) {
@@ -776,6 +978,52 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // Fullscreen edge-to-edge video player overlay
+            if root.player-open && root.is-fullscreen: PlayerStage {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                stage-height: parent.height;
+                video-frame: root.video-frame;
+                is-playing: root.is-playing;
+                is-muted: root.is-muted;
+                volume: root.volume;
+                speed-label: root.speed-label;
+                captions-enabled: root.captions-enabled;
+                caption-font-size: root.caption-font-size;
+                active-caption-text: root.active-caption-text;
+                theater-mode: root.theater-mode;
+                is-fullscreen: true;
+                ambient-mode: false;
+                ambient-color: root.ambient-color;
+                progress: root.playback-progress;
+                duration-secs: root.duration-secs;
+                current-time-text: root.current-time-text;
+                duration-text: root.duration-text;
+                active-chapter-title: root.active-chapter-title;
+                hover-chapter-title: root.hover-chapter-title;
+                selected-quality: root.selected-quality;
+                player-status: root.player-status;
+                toast-text: root.player-toast;
+                sponsor-segments: root.sponsor-segments;
+                chapters: root.video-chapters;
+                up-next-countdown: root.up-next-countdown;
+                up-next-title: root.up-next-title;
+
+                toggle-play => { root.toggle-play-pause(); }
+                toggle-mute => { root.toggle-mute(); }
+                set-volume(v) => { root.set-volume(v); }
+                cycle-speed => { root.cycle-speed(); }
+                toggle-captions => { root.toggle-captions(); }
+                toggle-theater => { root.theater-mode = !root.theater-mode; }
+                toggle-fullscreen => { root.toggle-fullscreen(); }
+                seek-relative(s) => { root.seek-relative(s); }
+                seek-ratio(r) => { root.seek-ratio(r); }
+                scrub-hover(r) => { root.scrub-hover(r); }
+                play-next-now => { root.play-next-in-queue(); }
+                cancel-up-next => { root.cancel-up-next(); }
+            }
+
             // Transparent click-away catcher only when user quick-tapped the Download button
             if root.dl-bubble-open && !root.dl-bubble-holding: TouchArea {
                 width: 100%;
@@ -783,7 +1031,7 @@ export component AppWindow inherits Window {
                 clicked => { root.dl-hold-cancel(); }
             }
 
-            // GTA-Style Circular Radial Download Wheel (always mounted for smooth radial bloom open/close animation)
+            // GTA-Style Circular Radial Download Wheel
             DownloadQualityBubble {
                 open: root.dl-bubble-open;
                 x: root.dl-wheel-cx - self.width / 2;
