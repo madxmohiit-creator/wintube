@@ -101,7 +101,7 @@ fn main() -> Result<()> {
     ui.set_dock_width(settings.dock_width.clamp(440, 960));
     ui.set_dock_height(settings.dock_height.clamp(44, 84));
     ui.set_watched_count(db.watch_history_count().unwrap_or(0) as i32);
-    ui.set_subscriptions_count(db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
+    ui.set_subscriptions_count(db.list_subscriptions().len() as i32);
 
     ui.show()?;
     apply_windows_glass(&ui, &settings.vibrancy_mode);
@@ -393,7 +393,7 @@ fn spawn_playback_watcher(s: AppState) {
                     if pos_secs / dur_secs >= 0.95 {
                         let _ = s.db.clear_resume_position(&vid);
                     } else if pos_secs >= 5.0 {
-                        let _ = s.db.save_resume_position(&vid, pos_secs);
+                        let _ = s.db.save_resume_position(&vid, pos_secs as u64);
                     }
                 }
             }
@@ -490,7 +490,7 @@ fn save_current_resume_position(s: &AppState) {
     if pos_secs / snap.duration_secs >= 0.95 {
         let _ = s.db.clear_resume_position(&vid);
     } else if pos_secs >= 5.0 {
-        let _ = s.db.save_resume_position(&vid, pos_secs);
+        let _ = s.db.save_resume_position(&vid, pos_secs as u64);
     }
 }
 
@@ -515,7 +515,8 @@ fn play_next_video(s: AppState) {
         start_video_playback(s, next.id);
         return;
     }
-    if let Some(rel) = s.active_related.lock().first().cloned() {
+    let next_rel = s.active_related.lock().first().cloned();
+    if let Some(rel) = next_rel {
         start_video_playback(s, rel.id);
     }
 }
@@ -599,7 +600,7 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
         if name.trim().is_empty() {
             return;
         }
-        let is_sub = s.db.is_subscribed(&name);
+        let is_sub = s.db.is_subscribed(&name, &name);
         if let Some(app) = s.ui.upgrade() {
             app.set_player_open(false);
             app.set_channel_open(true);
@@ -626,7 +627,7 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
                         map.insert(v.id.clone(), v.clone());
                     }
                 }
-                let sub_now = sc.db.is_subscribed(&profile.name);
+                let sub_now = sc.db.is_subscribed(&profile.id, &profile.name);
                 let (avatar_buf, banner_buf, thumbs) = tokio::join!(
                     sc.client.fetch_image(&profile.avatar_url),
                     sc.client.fetch_image(&profile.banner_url),
@@ -674,9 +675,12 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
             if name.trim().is_empty() {
                 return;
             }
-            if let Ok(now_sub) = s.db.toggle_subscription(&ch.id.to_string(), &name, &ch.handle.to_string()) {
+            if let Ok(now_sub) = s
+                .db
+                .toggle_subscription(&ch.id.to_string(), &name, &ch.handle.to_string(), "")
+            {
                 app.set_channel_subscribed(now_sub);
-                app.set_subscriptions_count(s.db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
+                app.set_subscriptions_count(s.db.list_subscriptions().len() as i32);
             }
         }
     });
@@ -688,9 +692,9 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
             if ch_name.trim().is_empty() {
                 return;
             }
-            if let Ok(now_sub) = s.db.toggle_subscription("", &ch_name, "") {
+            if let Ok(now_sub) = s.db.toggle_subscription("", &ch_name, "", "") {
                 app.set_current_video_subscribed(now_sub);
-                app.set_subscriptions_count(s.db.list_subscriptions().map(|v| v.len()).unwrap_or(0) as i32);
+                app.set_subscriptions_count(s.db.list_subscriptions().len() as i32);
                 show_player_toast(
                     &s,
                     if now_sub {
@@ -1287,7 +1291,7 @@ fn start_video_playback(s: AppState, vid: String) {
         if let Some(meta) = s.video_cache.lock().get(&vid).cloned() {
             app.set_current_video(to_video_card(&meta, Image::default(), false));
             app.set_duration_text(SharedString::from(meta.duration.as_str()));
-            app.set_current_video_subscribed(s.db.is_subscribed(&meta.channel));
+            app.set_current_video_subscribed(s.db.is_subscribed("", &meta.channel));
         }
         app.set_audio_only(false);
         app.set_video_frame(Image::default());
@@ -1452,13 +1456,15 @@ fn start_video_playback(s: AppState, vid: String) {
             );
         }
 
-        let dur_secs = parse_duration_to_secs(&meta.duration).max(1.0);
-        let chapters = parse_description_chapters(&meta.description, dur_secs);
+        let dur_secs_u64 = parse_duration_to_secs(&meta.duration).max(1);
+        let dur_secs = dur_secs_u64 as f64;
+        let chapters = parse_description_chapters(&meta.description, dur_secs_u64);
         *s.active_chapters.lock() = chapters.clone();
 
         // Resume Where You Left Off
-        let resume_secs = if s.resume_playback.load(Ordering::Relaxed) {
+        let resume_secs: Option<f64> = if s.resume_playback.load(Ordering::Relaxed) {
             s.db.get_resume_position(&vid)
+                .map(|sec| sec as f64)
                 .filter(|&sec| sec >= 5.0 && (dur_secs <= 15.0 || sec < dur_secs * 0.94))
         } else {
             None
@@ -1532,7 +1538,7 @@ fn start_video_playback(s: AppState, vid: String) {
             .collect();
 
         let ui_chapters = map_chapters(&chapters, dur_secs);
-        let is_sub = s.db.is_subscribed(&meta.channel);
+        let is_sub = s.db.is_subscribed("", &meta.channel);
         let description_text = meta.description.clone();
 
         let thumb_buf = s.client.fetch_image(&meta.thumbnail_url).await;
@@ -1588,7 +1594,7 @@ fn start_video_playback(s: AppState, vid: String) {
         if let Some(cap_track) = manifest
             .caption_tracks
             .iter()
-            .find(|c| c.language_code.starts_with("en"))
+            .find(|c| c.language.to_lowercase().starts_with("en"))
             .or_else(|| manifest.caption_tracks.first())
             .cloned()
         {
@@ -1742,7 +1748,7 @@ fn spawn_topic_feed(s: AppState, topic_idx: i32) {
         let videos = match topic_idx {
             1 => {
                 // Local Subscriptions Feed (no Google account required)
-                let subs = s.db.list_subscriptions().unwrap_or_default();
+                let subs = s.db.list_subscriptions();
                 let names: Vec<String> = subs.into_iter().map(|sub| sub.name).collect();
                 s.client.fetch_subscriptions_feed(&names).await
             }
@@ -1931,10 +1937,9 @@ fn apply_windows_glass(ui: &AppWindow, mode: &str) {
 }
 
 fn refresh_search_history_ui(app: &AppWindow, db: &Database) {
-    if let Ok(list) = db.list_search_history(8) {
-        let model: Vec<SharedString> = list.into_iter().map(SharedString::from).collect();
-        app.set_search_history(ModelRc::from(Rc::new(VecModel::from(model))));
-    }
+    let list = db.list_search_history(8);
+    let model: Vec<SharedString> = list.into_iter().map(SharedString::from).collect();
+    app.set_search_history(ModelRc::from(Rc::new(VecModel::from(model))));
 }
 
 fn refresh_playlists_ui(app: &AppWindow, db: &Database) {

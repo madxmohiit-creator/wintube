@@ -119,7 +119,6 @@ impl VideoEngine {
             let mut muted = false;
             let mut volume = initial_volume.clamp(0.0, 1.0);
             let mut speed = 1.0f32;
-            let mut audio_only = false;
             let session_gen = Arc::new(AtomicU64::new(0));
 
             while let Some(cmd) = rx.recv().await {
@@ -143,8 +142,6 @@ impl VideoEngine {
                         {
                             *tel_loop.lock() = None;
                         }
-                        audio_only = req_audio_only;
-
                         set_ui_playing(&ui_weak, true, "Connecting GPU stream...");
 
                         let Some(p) = proxy.as_ref() else {
@@ -152,7 +149,7 @@ impl VideoEngine {
                             continue;
                         };
 
-                        let (proxied_video, video_stream_ref) = if !audio_only {
+                        let (proxied_video, video_stream_ref) = if !req_audio_only {
                             if let Some(v_url) = video_url {
                                 let (pid, local_url) = p
                                     .register(
@@ -219,7 +216,7 @@ impl VideoEngine {
                                 video_stream_ref,
                                 proxied_audio,
                                 rt_handle.clone(),
-                                audio_only,
+                                req_audio_only,
                                 muted,
                                 volume,
                                 speed,
@@ -271,8 +268,6 @@ impl VideoEngine {
                         {
                             *tel_loop.lock() = None;
                         }
-                        audio_only = req_audio_only;
-
                         if !Path::new(&path).exists() {
                             set_ui_playing(&ui_weak, false, "Offline file not found on disk");
                             continue;
@@ -282,7 +277,7 @@ impl VideoEngine {
                             || path.to_lowercase().ends_with(".mp3")
                             || path.to_lowercase().ends_with(".aac");
 
-                        let (vid_src, aud_src) = if is_audio_file || audio_only {
+                        let (vid_src, aud_src) = if is_audio_file || req_audio_only {
                             let companion = companion_audio_path_for(&path)
                                 .filter(|c| Path::new(c).exists())
                                 .unwrap_or_else(|| path.clone());
@@ -313,7 +308,7 @@ impl VideoEngine {
                                 None,
                                 aud_src,
                                 rt_handle.clone(),
-                                audio_only || is_audio_file,
+                                req_audio_only || is_audio_file,
                                 muted,
                                 volume,
                                 speed,
@@ -422,7 +417,6 @@ impl VideoEngine {
                     }
 
                     PlayerCommand::SetAudioOnly(ao) => {
-                        audio_only = ao;
                         #[cfg(target_os = "windows")]
                         if let Some(h) = &session.mf {
                             h.audio_only.store(ao, Ordering::Relaxed);

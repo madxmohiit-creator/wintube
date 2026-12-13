@@ -1050,7 +1050,7 @@ fn run_direct_h264_mft_pipeline(
     let mut frame_counter: u64 = 0;
     let mut skip_until_ms: Option<u64> = None;
 
-    let mut emit_decoded = |rgba: SharedPixelBuffer<Rgba8Pixel>,
+    let emit_decoded = |rgba: SharedPixelBuffer<Rgba8Pixel>,
                             pts_ms: u64,
                             skip_ref: &mut Option<u64>,
                             counter: &mut u64|
