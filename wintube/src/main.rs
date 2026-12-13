@@ -1749,8 +1749,7 @@ fn spawn_topic_feed(s: AppState, topic_idx: i32) {
             1 => {
                 // Local Subscriptions Feed (no Google account required)
                 let subs = s.db.list_subscriptions();
-                let names: Vec<String> = subs.into_iter().map(|sub| sub.name).collect();
-                s.client.fetch_subscriptions_feed(&names).await
+                s.client.fetch_subscriptions_feed(&subs).await
             }
             2 => {
                 // Local Watch History Feed
