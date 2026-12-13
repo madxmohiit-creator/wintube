@@ -1,9 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 use reqwest::Client;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -13,7 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::innertube::client::InnerTubeClient;
 
 const BLOCK_SIZE: u64 = 1_048_576; // 1 MB aligned cache blocks
-const MAX_CACHED_BLOCKS: usize = 24; // 24 MB RAM ring per active stream
+const MAX_CACHED_BLOCKS: usize = 28; // 28 MB RAM ring per active stream
 
 #[derive(Debug, Clone)]
 pub enum StreamKind {
@@ -95,26 +96,23 @@ struct RegisteredStream {
 
 impl RegisteredStream {
     fn snapshot_upstream(&self) -> (String, String, Option<u64>) {
-        let g = self.upstream.lock().unwrap();
+        let g = self.upstream.lock();
         (g.url.clone(), g.user_agent.clone(), g.total_len)
     }
 
     fn set_total_len(&self, total: u64) {
         if total > 0 {
-            if let Ok(mut g) = self.upstream.lock() {
-                g.total_len = Some(total);
-            }
+            self.upstream.lock().total_len = Some(total);
         }
     }
 
-    /// Probes byte 0..1 when Content-Length wasn't supplied by YouTube's manifest.
     async fn ensure_total_len(&self) -> Option<u64> {
         let (url, ua, existing) = self.snapshot_upstream();
         if existing.filter(|&l| l > 0).is_some() {
             return existing;
         }
         if let Ok(resp) = send_upstream_range(&self.http, &url, &ua, 0, 1).await {
-            if let Some(total) = parse_content_range_total_hdr(&resp) {
+            if let Some(total) = parse_content_range_total(&resp) {
                 self.set_total_len(total);
                 return Some(total);
             }
@@ -128,8 +126,7 @@ impl RegisteredStream {
         None
     }
 
-    /// Transparently rotates to the next working YouTube InnerTube client when `googlevideo.com`
-    /// returns HTTP 403/410 mid-stream or after seeking — Media Foundation never sees an error.
+    /// Transparently rotates InnerTube clients when `googlevideo.com` returns 403/410 mid-stream.
     async fn heal_on_403(&self, failed_url: &str) -> bool {
         let Some(video_id) = self.video_id.clone() else {
             return false;
@@ -137,20 +134,19 @@ impl RegisteredStream {
 
         let _guard = self.heal_lock.lock().await;
 
-        // If another concurrent request already rotated away from `failed_url`, reuse the new URL!
-        let (current_url, exclude_list) = {
-            let mut g = self.upstream.lock().unwrap();
+        let exclude_list = {
+            let mut g = self.upstream.lock();
             if g.url != failed_url {
                 return true;
             }
-            if !g.client_used.is_empty()
+            let current_client = g.client_used.clone();
+            if !current_client.is_empty()
                 && !g
                     .tried_clients
                     .iter()
-                    .any(|c| c.eq_ignore_ascii_case(&g.client_used))
+                    .any(|c| c.eq_ignore_ascii_case(&current_client))
             {
-                let failed_client = g.client_used.clone();
-                g.tried_clients.push(failed_client);
+                g.tried_clients.push(current_client);
             }
             if g.tried_clients.len() >= 5 {
                 if g.reset_count >= 1 {
@@ -159,9 +155,8 @@ impl RegisteredStream {
                 g.tried_clients.clear();
                 g.reset_count += 1;
             }
-            (g.url.clone(), g.tried_clients.clone())
+            g.tried_clients.clone()
         };
-        let _ = current_url;
 
         let manifest = match self
             .innertube
@@ -169,13 +164,10 @@ impl RegisteredStream {
             .await
         {
             Ok(m) => m,
-            Err(_) => {
-                // Retry once without exclusions in case tokens simply expired
-                match self.innertube.fetch_player(&video_id).await {
-                    Ok(m) => m,
-                    Err(_) => return false,
-                }
-            }
+            Err(_) => match self.innertube.fetch_player(&video_id).await {
+                Ok(m) => m,
+                Err(_) => return false,
+            },
         };
 
         let replacement: Option<(String, Option<u64>)> = match &self.kind {
@@ -196,8 +188,7 @@ impl RegisteredStream {
                             && f.codecs.contains("avc1")
                     })
                     .min_by_key(|f| {
-                        let h = f.height.unwrap_or(480) as i32;
-                        (h - (*target_height as i32)).unsigned_abs()
+                        (f.height.unwrap_or(480) as i32 - *target_height as i32).unsigned_abs()
                     });
                 let any_mp4 = manifest
                     .formats
@@ -220,45 +211,37 @@ impl RegisteredStream {
         };
 
         let old_len = {
-            let mut g = self.upstream.lock().unwrap();
-            let prev_len = g.total_len;
+            let mut g = self.upstream.lock();
+            let prev = g.total_len;
             g.url = new_url;
             g.user_agent = manifest.user_agent;
             g.client_used = manifest.client_used;
-            if let Some(nl) = new_len {
-                if nl > 0 {
-                    g.total_len = Some(nl);
-                }
+            if let Some(nl) = new_len.filter(|&l| l > 0) {
+                g.total_len = Some(nl);
             }
-            prev_len
+            prev
         };
 
-        // If the replacement format has a different byte length, clear stale cached blocks
         if old_len != new_len {
-            if let Ok(mut c) = self.cache.lock() {
-                c.clear();
-            }
+            self.cache.lock().clear();
         }
-
         true
     }
 
-    /// Fetches a 1 MB aligned block from RAM cache or upstream (with automatic 403 self-healing).
     async fn get_block(self: &Arc<Self>, block_idx: u64) -> Result<Arc<Vec<u8>>> {
-        if let Some(hit) = self.cache.lock().unwrap().get(block_idx) {
+        if let Some(hit) = self.cache.lock().get(block_idx) {
             return Ok(hit);
         }
 
-        // Deduplicate concurrent fetches for the exact same block
         let block_lock = {
-            let mut map = self.in_flight.lock().unwrap();
+            let mut map = self.in_flight.lock();
             map.entry(block_idx)
                 .or_insert_with(|| Arc::new(AsyncMutex::new(())))
                 .clone()
         };
         let _blk_guard = block_lock.lock().await;
 
-        if let Some(hit) = self.cache.lock().unwrap().get(block_idx) {
+        if let Some(hit) = self.cache.lock().get(block_idx) {
             return Ok(hit);
         }
 
@@ -283,6 +266,7 @@ impl RegisteredStream {
                 Ok(r) => r,
                 Err(err) => {
                     if attempts >= 4 {
+                        self.in_flight.lock().remove(&block_idx);
                         return Err(anyhow!("Upstream network error: {err}"));
                     }
                     tokio::time::sleep(Duration::from_millis(180)).await;
@@ -295,18 +279,20 @@ impl RegisteredStream {
                 if attempts <= 4 && self.heal_on_403(&url).await {
                     continue;
                 }
+                self.in_flight.lock().remove(&block_idx);
                 return Err(anyhow!("Upstream rejected stream (HTTP {status})"));
             }
 
             if !(200..300).contains(&status) {
                 if attempts >= 3 {
+                    self.in_flight.lock().remove(&block_idx);
                     return Err(anyhow!("Upstream HTTP {status}"));
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
 
-            if let Some(total) = parse_content_range_total_hdr(&resp) {
+            if let Some(total) = parse_content_range_total(&resp) {
                 self.set_total_len(total);
             }
 
@@ -314,6 +300,7 @@ impl RegisteredStream {
                 Ok(b) => b.to_vec(),
                 Err(err) => {
                     if attempts >= 4 {
+                        self.in_flight.lock().remove(&block_idx);
                         return Err(anyhow!("Upstream body read error: {err}"));
                     }
                     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -328,39 +315,37 @@ impl RegisteredStream {
 
             let arc = Arc::new(bytes);
             if !arc.is_empty() {
-                self.cache.lock().unwrap().insert(block_idx, arc.clone());
+                self.cache.lock().insert(block_idx, arc.clone());
             }
-
-            // Cleanup in-flight entry
-            if let Ok(mut map) = self.in_flight.lock() {
-                map.remove(&block_idx);
-            }
-
+            self.in_flight.lock().remove(&block_idx);
             return Ok(arc);
         }
     }
 
-    fn prefetch_next(self: &Arc<Self>, next_block: u64) {
+    fn prefetch_ahead(self: &Arc<Self>, start_block: u64) {
         let (_, _, total_opt) = self.snapshot_upstream();
-        if let Some(total) = total_opt {
-            if next_block * BLOCK_SIZE >= total {
-                return;
+        for offset in 1..=2u64 {
+            let next_block = start_block + offset;
+            if let Some(total) = total_opt {
+                if next_block * BLOCK_SIZE >= total {
+                    break;
+                }
             }
+            if self.cache.lock().get(next_block).is_some() {
+                continue;
+            }
+            let this = self.clone();
+            tokio::spawn(async move {
+                let _ = this.get_block(next_block).await;
+            });
         }
-        if self.cache.lock().unwrap().get(next_block).is_some() {
-            return;
-        }
-        let this = self.clone();
-        tokio::spawn(async move {
-            let _ = this.get_block(next_block).await;
-        });
     }
 }
 
-/// In-process `127.0.0.1` HTTP/1.1 media proxy for Windows Media Foundation (`IMFSourceReader`):
-/// - Serves full `Accept-Ranges: bytes` / `206 Partial Content` with 1 MB RAM prefetch cache
+/// Loopback `127.0.0.1` HTTP/1.1 media proxy for Windows Media Foundation:
+/// - Full `Accept-Ranges: bytes` / `206 Partial Content` with 1 MB RAM block cache & 2-block lookahead
 /// - Translates HTTP `Range:` into YouTube's native `&range=` query parameter
-/// - Automatically heals HTTP 403 mid-stream or on seek by rotating InnerTube clients transparently
+/// - Self-heals HTTP 403/410 transparently by rotating InnerTube clients
 pub struct LocalMediaProxy {
     port: u16,
     streams: Arc<Mutex<HashMap<u64, Arc<RegisteredStream>>>>,
@@ -370,14 +355,16 @@ pub struct LocalMediaProxy {
 }
 
 impl LocalMediaProxy {
-    pub fn start(rt: &Arc<Runtime>, http: Client, innertube: Arc<InnerTubeClient>) -> Result<Arc<Self>> {
+    pub fn start(
+        rt: &Arc<Runtime>,
+        http: Client,
+        innertube: Arc<InnerTubeClient>,
+    ) -> Result<Arc<Self>> {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
 
-        let streams: Arc<Mutex<HashMap<u64, Arc<RegisteredStream>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-
+        let streams = Arc::new(Mutex::new(HashMap::new()));
         let proxy = Arc::new(Self {
             port,
             streams: streams.clone(),
@@ -426,22 +413,19 @@ impl LocalMediaProxy {
             innertube: self.innertube.clone(),
         });
 
-        // Resolve Content-Length up front and warm block 0 so Media Foundation opens in <150ms
         let _ = reg.ensure_total_len().await;
         let warm = reg.clone();
         tokio::spawn(async move {
             let _ = warm.get_block(0).await;
         });
 
-        self.streams.lock().unwrap().insert(id, reg);
+        self.streams.lock().insert(id, reg);
         let local_url = format!("http://127.0.0.1:{}/stream/{id}/media.{ext}", self.port);
         (id, local_url)
     }
 
     pub fn unregister(&self, id: u64) {
-        if let Ok(mut map) = self.streams.lock() {
-            map.remove(&id);
-        }
+        self.streams.lock().remove(&id);
     }
 }
 
@@ -452,8 +436,7 @@ async fn send_upstream_range(
     start: u64,
     end: u64,
 ) -> std::result::Result<reqwest::Response, reqwest::Error> {
-    let is_googlevideo = url.contains("googlevideo.com");
-    let mut req = if is_googlevideo {
+    let mut req = if url.contains("googlevideo.com") {
         let sep = if url.contains('?') { '&' } else { '?' };
         http.get(format!("{url}{sep}range={start}-{end}"))
     } else {
@@ -465,7 +448,7 @@ async fn send_upstream_range(
     req.timeout(Duration::from_secs(14)).send().await
 }
 
-fn parse_content_range_total_hdr(resp: &reqwest::Response) -> Option<u64> {
+fn parse_content_range_total(resp: &reqwest::Response) -> Option<u64> {
     resp.headers()
         .get("content-range")?
         .to_str()
@@ -484,7 +467,6 @@ async fn handle_connection(
     let mut req_buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 1024];
 
-    // Read HTTP request headers up to \r\n\r\n
     loop {
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
@@ -503,20 +485,9 @@ async fn handle_connection(
     let method = parts.next().unwrap_or("GET");
     let path = parts.next().unwrap_or("/");
 
-    // Parse /stream/{id}/...
-    let stream_id = path
-        .split('/')
-        .nth(2)
-        .and_then(|s| s.parse::<u64>().ok());
+    let stream_id = path.split('/').nth(2).and_then(|s| s.parse::<u64>().ok());
+    let reg_opt = stream_id.and_then(|id| streams.lock().get(&id).cloned());
 
-    let Some(stream_id) = stream_id else {
-        let _ = socket
-            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await;
-        return Ok(());
-    };
-
-    let reg_opt = streams.lock().unwrap().get(&stream_id).cloned();
     let Some(reg) = reg_opt else {
         let _ = socket
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -534,9 +505,7 @@ async fn handle_connection(
     }
 
     let total_len_opt = reg.ensure_total_len().await;
-
-    // Parse optional Range: bytes=start-end
-    let parsed_range: Option<(u64, Option<u64>)> = range_hdr.as_deref().and_then(parse_range_header);
+    let parsed_range = range_hdr.as_deref().and_then(parse_range_header);
 
     if method.eq_ignore_ascii_case("HEAD") {
         let len_line = total_len_opt
@@ -551,7 +520,7 @@ async fn handle_connection(
     }
 
     let (start, end_opt, is_partial) = match (parsed_range, total_len_opt) {
-        (Some((s, Some(e))), Some(total)) if total > 0 => {
+        (Some((s, e_opt)), Some(total)) if total > 0 => {
             if s >= total {
                 let resp = format!(
                     "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -559,27 +528,15 @@ async fn handle_connection(
                 let _ = socket.write_all(resp.as_bytes()).await;
                 return Ok(());
             }
-            (s, Some(e.min(total - 1)), true)
-        }
-        (Some((s, None)), Some(total)) if total > 0 => {
-            if s >= total {
-                let resp = format!(
-                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
-                return Ok(());
-            }
-            (s, Some(total - 1), true)
+            let clamped = e_opt.map(|e| e.min(total - 1)).unwrap_or(total - 1);
+            (s, Some(clamped), true)
         }
         (Some((s, e_opt)), _) => (s, e_opt, true),
         (None, Some(total)) if total > 0 => (0, Some(total - 1), false),
         (None, _) => (0, None, false),
     };
 
-    // Fetch first needed block BEFORE sending HTTP headers so if upstream fails completely
-    // we can cleanly return 502 instead of truncating a 200 response!
-    let first_block_idx = start / BLOCK_SIZE;
-    let first_block = match reg.get_block(first_block_idx).await {
+    let first_block = match reg.get_block(start / BLOCK_SIZE).await {
         Ok(b) => b,
         Err(_) => {
             let _ = socket
@@ -591,7 +548,6 @@ async fn handle_connection(
         }
     };
 
-    // Re-read total_len in case block 0 just discovered it via Content-Range
     let final_total = reg.snapshot_upstream().2;
     let final_end = end_opt.or_else(|| final_total.and_then(|t| t.checked_sub(1)));
 
@@ -654,20 +610,15 @@ async fn handle_connection(
             break;
         }
 
-        // Trigger background 1-block prefetch so next read comes straight from RAM
-        reg.prefetch_next(b_idx + 1);
+        reg.prefetch_ahead(b_idx);
 
-        let block_start = b_idx * BLOCK_SIZE;
-        let rel_start = (pos - block_start) as usize;
+        let rel_start = (pos - b_idx * BLOCK_SIZE) as usize;
         if rel_start >= block.len() {
             break;
         }
 
         let rel_end = match final_end {
-            Some(e) => {
-                let remain = (e - pos + 1) as usize;
-                (rel_start + remain).min(block.len())
-            }
+            Some(e) => (rel_start + (e - pos + 1) as usize).min(block.len()),
             None => block.len(),
         };
 
@@ -675,9 +626,7 @@ async fn handle_connection(
             break;
         }
 
-        let written = (rel_end - rel_start) as u64;
-        pos += written;
-
+        pos += (rel_end - rel_start) as u64;
         if (block.len() as u64) < BLOCK_SIZE {
             break;
         }
@@ -688,10 +637,8 @@ async fn handle_connection(
 }
 
 fn parse_range_header(val: &str) -> Option<(u64, Option<u64>)> {
-    let trimmed = val.trim();
-    let spec = trimmed.strip_prefix("bytes=")?;
-    let first_range = spec.split(',').next()?.trim();
-    let (s_str, e_str) = first_range.split_once('-')?;
+    let spec = val.trim().strip_prefix("bytes=")?;
+    let (s_str, e_str) = spec.split(',').next()?.trim().split_once('-')?;
     let start = s_str.trim().parse::<u64>().ok()?;
     let end = if e_str.trim().is_empty() {
         None

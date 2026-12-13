@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2021"
 build = "build.rs"
 
-# 100% Pure Rust + Slint dependency graph for Windows GNU/MSYS2 builds:
-# - Zero C++ Skia / Qt (uses Slint's pure-Rust FemtoVG OpenGL GPU renderer + software fallback)
-# - Zero C SQLite / rusqlite (uses pure-Rust atomic serde_json local store)
-# - Zero OpenSSL / aws-lc-sys / ring C compilation on Windows (uses Windows built-in SChannel via pure-Rust FFI)
-# - Zero FFmpeg / mpv / yt-dlp / Python / CMake / Visual Studio Build Tools required
+# Lean, zero-bloat Rust + Slint native Windows stack (100% compatible with rustup + MSYS2 GNU):
+# - UI: Slint 1.19 (FemtoVG OpenGL GPU + software fallback, native Win32 winit backend)
+# - Video/Audio Decode: Native Windows Media Foundation GPU (DXVA2/D3D11VA) via official `windows` crate
+# - Audio Output: Native Windows WASAPI via `cpal`
+# - TLS/HTTP: Windows built-in SChannel via `reqwest` (`native-tls`) — zero OpenSSL / CMake / LLVM required
+# - Storage: Pure-Rust atomic serde_json + `parking_lot` fast non-poisoning locks
 [dependencies]
 slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
@@ -21,12 +22,11 @@ slint = { version = "1.19.1", default-features = false, features = [
 tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+parking_lot = "0.12"
 dirs = "5.0"
 futures-util = "0.3"
 anyhow = "1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-rusty_h264 = "0.7"
-symphonia = { version = "0.5", default-features = false, features = ["isomp4", "aac", "mp3", "pcm"] }
 cpal = "0.15"
 
 [target.'cfg(windows)'.dependencies]
@@ -49,3 +49,4 @@ slint-build = "1.19.1"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+strip = "symbols"

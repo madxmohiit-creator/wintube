@@ -2,10 +2,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
 use windows::core::{Interface, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::BOOL;
@@ -53,20 +54,17 @@ impl Drop for HighResTimerGuard {
 
 struct ComMfGuard {
     com_initialized: bool,
-    mf_started: bool,
 }
 
 impl ComMfGuard {
     fn init() -> Result<Self> {
         let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let com_initialized = com_hr.is_ok();
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL)
                 .map_err(|e| anyhow!("MFStartup failed: {e}"))?;
         }
         Ok(Self {
-            com_initialized,
-            mf_started: true,
+            com_initialized: com_hr.is_ok(),
         })
     }
 }
@@ -74,9 +72,7 @@ impl ComMfGuard {
 impl Drop for ComMfGuard {
     fn drop(&mut self) {
         unsafe {
-            if self.mf_started {
-                let _ = MFShutdown();
-            }
+            let _ = MFShutdown();
             if self.com_initialized {
                 CoUninitialize();
             }
@@ -130,11 +126,9 @@ fn create_source_reader(url_or_path: &str, enable_video_processing: bool) -> Res
             .map_err(|e| anyhow!("MFCreateAttributes failed: {e}"))?;
         let attrs = attrs_opt.ok_or_else(|| anyhow!("MFCreateAttributes returned null"))?;
 
-        // Enable DXVA2/D3D11VA hardware GPU MFT decoders
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
         let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
         if enable_video_processing {
-            // Enables hardware/MFT NV12 -> RGB32 color space conversion right inside Media Foundation
             let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
         }
 
@@ -152,11 +146,7 @@ fn query_reader_duration_secs(reader: &IMFSourceReader) -> Option<f64> {
         let dur_100ns = i64::try_from(&prop)
             .ok()
             .or_else(|| u64::try_from(&prop).ok().map(|v| v as i64))?;
-        if dur_100ns > 0 {
-            Some(dur_100ns as f64 / 10_000_000.0)
-        } else {
-            None
-        }
+        (dur_100ns > 0).then_some(dur_100ns as f64 / 10_000_000.0)
     }
 }
 
@@ -167,6 +157,9 @@ fn query_video_geometry(reader: &IMFSourceReader, mode: VideoPixelMode) -> Resul
         let frame_size = mt.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let width = (frame_size >> 32) as u32;
         let height = (frame_size & 0xFFFF_FFFF) as u32;
+        if width == 0 || height == 0 {
+            return Err(anyhow!("Invalid frame size {width}x{height}"));
+        }
         let fallback_stride = match mode {
             VideoPixelMode::Rgb32 => (width * 4) as i32,
             VideoPixelMode::Nv12 => width as i32,
@@ -175,9 +168,6 @@ fn query_video_geometry(reader: &IMFSourceReader, mode: VideoPixelMode) -> Resul
             .GetUINT32(&MF_MT_DEFAULT_STRIDE)
             .map(|v| v as i32)
             .unwrap_or(fallback_stride);
-        if width == 0 || height == 0 {
-            return Err(anyhow!("Invalid Media Foundation frame size {width}x{height}"));
-        }
         Ok((width, height, stride))
     }
 }
@@ -188,18 +178,13 @@ fn configure_video_output(reader: &IMFSourceReader) -> Result<VideoPixelMode> {
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, BOOL::from(false))?;
         reader.SetStreamSelection(video_idx, BOOL::from(true))?;
 
-        // Primary path: hardware decode + MF video processor -> 32-bit RGB32 (BGRA)
         let rgb_type = MFCreateMediaType()?;
         rgb_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         rgb_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        if reader
-            .SetCurrentMediaType(video_idx, None, &rgb_type)
-            .is_ok()
-        {
+        if reader.SetCurrentMediaType(video_idx, None, &rgb_type).is_ok() {
             return Ok(VideoPixelMode::Rgb32);
         }
 
-        // Fallback path for exotic GPU drivers: hardware NV12 output
         let nv12_type = MFCreateMediaType()?;
         nv12_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         nv12_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
@@ -220,17 +205,16 @@ fn configure_audio_output(reader: &IMFSourceReader) -> Result<(u32, usize)> {
         reader.SetCurrentMediaType(audio_idx, None, &pcm_type)?;
 
         let actual = reader.GetCurrentMediaType(audio_idx)?;
-        let sample_rate = actual
+        let rate = actual
             .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-            .unwrap_or(48_000);
-        let channels = actual
-            .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-            .unwrap_or(2) as usize;
-        Ok((sample_rate.max(8_000), channels.max(1)))
+            .unwrap_or(48_000)
+            .max(8_000);
+        let ch = (actual.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as usize).max(1);
+        Ok((rate, ch))
     }
 }
 
-/// Converts a Media Foundation RGB32 (BGRA, top-down or bottom-up) scanline layout to Slint RGBA8.
+/// SIMD-auto-vectorizable word-level BGRA -> RGBA8 scanline copy.
 unsafe fn bgra_rows_to_rgba(
     scanline0: *const u8,
     pitch: isize,
@@ -239,88 +223,75 @@ unsafe fn bgra_rows_to_rgba(
 ) -> SharedPixelBuffer<Rgba8Pixel> {
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     let dst = out.make_mut_bytes();
-    let w = width as usize;
-    let h = height as usize;
+    let row_bytes = (width as usize) * 4;
 
-    for y in 0..h {
-        let row_ptr = scanline0.offset(y as isize * pitch);
-        let src_row = std::slice::from_raw_parts(row_ptr, w * 4);
-        let dst_row = &mut dst[y * w * 4..(y + 1) * w * 4];
+    for y in 0..(height as usize) {
+        let src_row = std::slice::from_raw_parts(scanline0.offset(y as isize * pitch), row_bytes);
+        let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
         for (dp, sp) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
-            dp[0] = sp[2]; // R
-            dp[1] = sp[1]; // G
-            dp[2] = sp[0]; // B
-            dp[3] = 255;   // A
+            let px = u32::from_le_bytes([sp[0], sp[1], sp[2], sp[3]]);
+            let swapped = ((px & 0x00FF_0000) >> 16)
+                | (px & 0x0000_FF00)
+                | ((px & 0x0000_00FF) << 16)
+                | 0xFF00_0000;
+            dp.copy_from_slice(&swapped.to_le_bytes());
         }
     }
     out
 }
 
-/// Converts an NV12 Media Foundation buffer (Y plane + interleaved UV plane) using BT.709 integer math.
+/// BT.709 integer NV12 -> RGBA8 fallback for GPU drivers declining RGB32 video processing.
 fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
     let w = width as usize;
     let h = height as usize;
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     let dst = out.make_mut_bytes();
-    let uv_offset = stride * h;
+    let uv_base = stride * h;
 
     for y in 0..h {
-        let y_row_off = y * stride;
-        let uv_row_off = uv_offset + (y / 2) * stride;
-        if y_row_off + w > data.len() || uv_row_off + (w & !1) > data.len() {
+        let y_off = y * stride;
+        let uv_off = uv_base + (y / 2) * stride;
+        if y_off + w > data.len() || uv_off + (w & !1) > data.len() {
             break;
         }
         let dst_row = &mut dst[y * w * 4..(y + 1) * w * 4];
         for x in 0..w {
-            let yv = data[y_row_off + x] as i32 - 16;
-            let uv_idx = uv_row_off + (x & !1);
+            let yv = (data[y_off + x] as i32 - 16).max(0);
+            let uv_idx = uv_off + (x & !1);
             let u = data[uv_idx] as i32 - 128;
             let v = data.get(uv_idx + 1).copied().unwrap_or(128) as i32 - 128;
-
-            let c = 298 * yv.max(0);
-            let r = ((c + 459 * v + 128) >> 8).clamp(0, 255) as u8;
-            let g = ((c - 55 * u - 136 * v + 128) >> 8).clamp(0, 255) as u8;
-            let b = ((c + 541 * u + 128) >> 8).clamp(0, 255) as u8;
-
+            let c = 298 * yv;
             let di = x * 4;
-            dst_row[di] = r;
-            dst_row[di + 1] = g;
-            dst_row[di + 2] = b;
+            dst_row[di] = ((c + 459 * v + 128) >> 8).clamp(0, 255) as u8;
+            dst_row[di + 1] = ((c - 55 * u - 136 * v + 128) >> 8).clamp(0, 255) as u8;
+            dst_row[di + 2] = ((c + 541 * u + 128) >> 8).clamp(0, 255) as u8;
             dst_row[di + 3] = 255;
         }
     }
     out
 }
 
-fn sample_ambient_from_rgba(buf: &SharedPixelBuffer<Rgba8Pixel>) -> (u8, u8, u8) {
+fn sample_ambient_color(buf: &SharedPixelBuffer<Rgba8Pixel>) -> (u8, u8, u8) {
     let bytes = buf.as_bytes();
-    if bytes.len() < 16 {
+    let pixels = bytes.len() / 4;
+    if pixels < 4 {
         return (56, 189, 248);
     }
-    let pixel_count = bytes.len() / 4;
-    let step = (pixel_count / 64).max(1);
-    let mut r_sum: u64 = 0;
-    let mut g_sum: u64 = 0;
-    let mut b_sum: u64 = 0;
-    let mut count: u64 = 0;
-
-    let mut idx = 0;
-    while idx < pixel_count {
-        let base = idx * 4;
-        r_sum += bytes[base] as u64;
-        g_sum += bytes[base + 1] as u64;
-        b_sum += bytes[base + 2] as u64;
-        count += 1;
-        idx += step;
-    }
-
-    if count == 0 {
-        return (56, 189, 248);
+    let step = (pixels / 64).max(1);
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    let mut i = 0;
+    while i < pixels {
+        let o = i * 4;
+        r += bytes[o] as u64;
+        g += bytes[o + 1] as u64;
+        b += bytes[o + 2] as u64;
+        n += 1;
+        i += step;
     }
     (
-        ((r_sum / count) as u8).max(24),
-        ((g_sum / count) as u8).max(28),
-        ((b_sum / count) as u8).max(38),
+        ((r / n.max(1)) as u8).max(24),
+        ((g / n.max(1)) as u8).max(28),
+        ((b / n.max(1)) as u8).max(38),
     )
 }
 
@@ -335,18 +306,17 @@ fn extract_video_frame(
         let buf: IMFMediaBuffer = sample.ConvertToContiguousBuffer()?;
 
         if mode == VideoPixelMode::Rgb32 {
-            // Prefer IMF2DBuffer::Lock2D — gives exact top-row pointer & hardware-aligned signed pitch
             if let Ok(buf2d) = buf.cast::<IMF2DBuffer>() {
                 let mut scanline0: *mut u8 = std::ptr::null_mut();
                 let mut pitch: i32 = 0;
                 if buf2d.Lock2D(&mut scanline0, &mut pitch).is_ok() {
-                    let result = if !scanline0.is_null() && pitch != 0 {
+                    let res = if !scanline0.is_null() && pitch != 0 {
                         Ok(bgra_rows_to_rgba(scanline0, pitch as isize, width, height))
                     } else {
-                        Err(anyhow!("Null Lock2D scanline"))
+                        Err(anyhow!("Null Lock2D buffer"))
                     };
                     let _ = buf2d.Unlock2D();
-                    return result;
+                    return res;
                 }
             }
         }
@@ -362,18 +332,11 @@ fn extract_video_frame(
             match mode {
                 VideoPixelMode::Rgb32 => {
                     let abs_stride = default_stride.unsigned_abs().max(width * 4) as usize;
-                    let needed = abs_stride * (height as usize);
-                    if (cur_len as usize) < needed {
+                    if (cur_len as usize) < abs_stride * (height as usize) {
                         Err(anyhow!("Short RGB32 buffer"))
                     } else if default_stride < 0 {
-                        // Bottom-up DIB layout: top row starts at the last scanline
-                        let top_ptr = ptr.add((height as usize - 1) * abs_stride);
-                        Ok(bgra_rows_to_rgba(
-                            top_ptr,
-                            -(abs_stride as isize),
-                            width,
-                            height,
-                        ))
+                        let top = ptr.add((height as usize - 1) * abs_stride);
+                        Ok(bgra_rows_to_rgba(top, -(abs_stride as isize), width, height))
                     } else {
                         Ok(bgra_rows_to_rgba(ptr, abs_stride as isize, width, height))
                     }
@@ -401,10 +364,6 @@ fn set_ui_status(ui_weak: &Weak<AppWindow>, msg: &str) {
     });
 }
 
-/// Spawns the hardware-accelerated Windows Media Foundation playback pipeline:
-/// - Dedicated GPU video `IMFSourceReader` thread (native DXVA2/D3D11VA decode + native B-frame PTS ordering)
-/// - Dedicated audio `IMFSourceReader` thread (native AAC/MP4 float PCM -> CPAL WASAPI)
-/// - 1ms Windows high-res presenter thread locked tightly to the WASAPI audio clock
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_mf_playback(
     video_source: Option<String>,
@@ -429,8 +388,9 @@ pub fn spawn_mf_playback(
     let audio_clock_ms = Arc::new(AtomicU64::new(0));
     let audio_clock_active = Arc::new(AtomicBool::new(false));
 
-    // 1. Audio Media Foundation Reader Thread (uses separate audio URL for DASH, or muxed video URL)
     let resolved_audio_src = audio_source.or_else(|| video_source.clone());
+    let has_audio_stream = resolved_audio_src.is_some();
+
     if let Some(aud_src) = resolved_audio_src {
         let a_dur = duration_secs.clone();
         let a_pos = position_ms.clone();
@@ -462,11 +422,9 @@ pub fn spawn_mf_playback(
         });
     }
 
-    // 2. Video GPU Media Foundation Reader Thread + High-Res Presenter Thread
     if let Some(vid_src) = video_source {
         let (frame_tx, frame_rx) = sync_channel::<MfReadyFrame>(6);
 
-        // 2a. 1ms Precision Presenter Thread locked to WASAPI audio clock
         let pres_paused = paused.clone();
         let pres_audio_only = audio_only.clone();
         let pres_stop = stop.clone();
@@ -475,25 +433,21 @@ pub fn spawn_mf_playback(
         let pres_pos = position_ms.clone();
         let pres_seek_gen = seek_gen.clone();
         let pres_ui = ui_weak.clone();
-        let pres_pip = pip_weak;
-        let pres_pip_open = pip_open;
 
         std::thread::spawn(move || {
-            let _timer_guard = HighResTimerGuard::enable();
+            let _timer = HighResTimerGuard::enable();
             let frame_pending = Arc::new(AtomicBool::new(false));
             let mut wall_origin = Instant::now();
             let mut paused_accum = Duration::ZERO;
             let mut base_pts: Option<u64> = None;
             let mut last_gen: u64 = 0;
-            let mut last_displayed_sec: u64 = u64::MAX;
+            let mut last_sec: u64 = u64::MAX;
             let mut consecutive_drops: u32 = 0;
 
             'frames: while let Ok(frame) = frame_rx.recv() {
                 if pres_stop.load(Ordering::Relaxed) {
                     break;
                 }
-
-                // Discard stale frames queued before the latest seek
                 let cur_gen = pres_seek_gen.load(Ordering::Acquire);
                 if frame.seek_gen < cur_gen {
                     continue;
@@ -505,11 +459,11 @@ pub fn spawn_mf_playback(
                 }
 
                 if pres_paused.load(Ordering::Relaxed) {
-                    let pause_start = Instant::now();
+                    let t0 = Instant::now();
                     while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(8));
                     }
-                    paused_accum += pause_start.elapsed();
+                    paused_accum += t0.elapsed();
                     if pres_stop.load(Ordering::Relaxed) {
                         break;
                     }
@@ -518,6 +472,16 @@ pub fn spawn_mf_playback(
                 let anchor_pts = match base_pts {
                     Some(b) => b,
                     None => {
+                        // Brief A/V startup barrier so video frame 0 starts locked to WASAPI audio
+                        if has_audio_stream && !pres_audio_active.load(Ordering::Acquire) {
+                            let wait_start = Instant::now();
+                            while !pres_audio_active.load(Ordering::Acquire)
+                                && !pres_stop.load(Ordering::Relaxed)
+                                && wait_start.elapsed() < Duration::from_millis(350)
+                            {
+                                std::thread::sleep(Duration::from_millis(4));
+                            }
+                        }
                         wall_origin = Instant::now();
                         paused_accum = Duration::ZERO;
                         set_ui_status(&pres_ui, "");
@@ -526,7 +490,6 @@ pub fn spawn_mf_playback(
                     }
                 };
 
-                // Tightly pace presentation to WASAPI audio clock (or 1ms wall clock while audio starts)
                 loop {
                     if pres_stop.load(Ordering::Relaxed) {
                         return;
@@ -535,15 +498,17 @@ pub fn spawn_mf_playback(
                         continue 'frames;
                     }
                     if pres_paused.load(Ordering::Relaxed) {
-                        let pause_start = Instant::now();
-                        while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
+                        let t0 = Instant::now();
+                        while pres_paused.load(Ordering::Relaxed)
+                            && !pres_stop.load(Ordering::Relaxed)
+                        {
                             std::thread::sleep(Duration::from_millis(8));
                         }
-                        paused_accum += pause_start.elapsed();
+                        paused_accum += t0.elapsed();
                         continue;
                     }
 
-                    let now_ms = if pres_audio_active.load(Ordering::Relaxed) {
+                    let now_ms = if pres_audio_active.load(Ordering::Acquire) {
                         pres_audio_clock.load(Ordering::Relaxed)
                     } else {
                         anchor_pts
@@ -554,10 +519,9 @@ pub fn spawn_mf_playback(
                     };
 
                     if frame.pts_ms <= now_ms {
-                        // Only skip a late frame if significantly behind AND never drop more than 2 in a row
-                        if now_ms.saturating_sub(frame.pts_ms) > 110
-                            && consecutive_drops < 2
-                            && last_displayed_sec != u64::MAX
+                        if now_ms.saturating_sub(frame.pts_ms) > 130
+                            && consecutive_drops < 1
+                            && last_sec != u64::MAX
                         {
                             consecutive_drops += 1;
                             continue 'frames;
@@ -567,7 +531,6 @@ pub fn spawn_mf_playback(
 
                     let wait_ms = frame.pts_ms - now_ms;
                     if wait_ms > 2_500 {
-                        // Large timestamp jump (e.g. seek completed before audio clock settled)
                         wall_origin = Instant::now();
                         paused_accum = Duration::ZERO;
                         base_pts = Some(frame.pts_ms);
@@ -585,26 +548,25 @@ pub fn spawn_mf_playback(
                 consecutive_drops = 0;
                 pres_pos.store(frame.pts_ms, Ordering::Relaxed);
 
+                let sec = frame.pts_ms / 1000;
+                let progress =
+                    (frame.pts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
+
                 if pres_audio_only.load(Ordering::Relaxed) {
-                    // Still update timeline scrubber in audio-only mode
-                    let elapsed_secs = frame.pts_ms / 1000;
-                    if elapsed_secs != last_displayed_sec {
-                        last_displayed_sec = elapsed_secs;
-                        let time_str = format!("{}:{:02}", elapsed_secs / 60, elapsed_secs % 60);
-                        let progress =
-                            (frame.pts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
+                    if sec != last_sec {
+                        last_sec = sec;
+                        let ts = format!("{}:{:02}", sec / 60, sec % 60);
                         let ui_c = pres_ui.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(app) = ui_c.upgrade() {
                                 app.set_playback_progress(progress);
-                                app.set_current_time_text(SharedString::from(time_str.as_str()));
+                                app.set_current_time_text(SharedString::from(ts.as_str()));
                             }
                         });
                     }
                     continue;
                 }
 
-                // UI backpressure: don't pile up frames on Slint's event queue
                 if frame_pending
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
@@ -612,19 +574,17 @@ pub fn spawn_mf_playback(
                     continue;
                 }
 
-                let elapsed_secs = frame.pts_ms / 1000;
-                let time_text = if elapsed_secs != last_displayed_sec {
-                    last_displayed_sec = elapsed_secs;
-                    Some(format!("{}:{:02}", elapsed_secs / 60, elapsed_secs % 60))
+                let time_text = if sec != last_sec {
+                    last_sec = sec;
+                    Some(format!("{}:{:02}", sec / 60, sec % 60))
                 } else {
                     None
                 };
-                let progress =
-                    (frame.pts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
+
                 let ui_c = pres_ui.clone();
-                let pip_c = pres_pip.clone();
-                let update_pip = pres_pip_open.load(Ordering::Relaxed);
-                let pending_flag = frame_pending.clone();
+                let pip_c = pip_weak.clone();
+                let update_pip = pip_open.load(Ordering::Relaxed);
+                let pending = frame_pending.clone();
                 let rgba = frame.rgba;
                 let ambient = frame.ambient;
 
@@ -645,18 +605,17 @@ pub fn spawn_mf_playback(
                             pip.set_video_frame(img);
                         }
                     }
-                    pending_flag.store(false, Ordering::Release);
+                    pending.store(false, Ordering::Release);
                 });
             }
         });
 
-        // 2b. Video Media Foundation GPU Decode Thread
         let v_dur = duration_secs.clone();
         let v_paused = paused.clone();
         let v_stop = stop.clone();
         let v_seek = video_seek_ms.clone();
         let v_seek_gen = seek_gen.clone();
-        let v_ui = ui_weak.clone();
+        let v_ui = ui_weak;
 
         std::thread::spawn(move || {
             if let Err(err) = run_mf_video_thread(
@@ -702,16 +661,15 @@ fn run_mf_video_thread(
 ) -> Result<()> {
     let _guard = ComMfGuard::init()?;
 
-    let reader = create_source_reader(&url_or_path, true)?;
+    let reader = create_source_reader(&url_or_path, true)
+        .or_else(|_| create_source_reader(&url_or_path, false))?;
     let mode = configure_video_output(&reader)?;
     let (mut width, mut height, mut stride) = query_video_geometry(&reader, mode)?;
 
     let total_secs = query_reader_duration_secs(&reader).unwrap_or(240.0).max(1.0);
-    if let Ok(mut d) = duration_shared.lock() {
-        *d = total_secs;
-    }
+    *duration_shared.lock() = total_secs;
     let dur_fmt = format!("{}:{:02}", (total_secs as u64) / 60, (total_secs as u64) % 60);
-    let ui_dur = ui_weak.clone();
+    let ui_dur = ui_weak;
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(app) = ui_dur.upgrade() {
             app.set_duration_text(SharedString::from(dur_fmt.as_str()));
@@ -724,7 +682,6 @@ fn run_mf_video_thread(
     let mut skip_until_ms: Option<u64> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        // Check for instant native Media Foundation seek
         let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
         if req_seek >= 0 {
             let target_ms = req_seek as u64;
@@ -733,11 +690,7 @@ fn run_mf_video_thread(
                 let _ = reader.Flush(video_idx);
                 let _ = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target_100ns));
             }
-            skip_until_ms = if target_ms > 200 {
-                Some(target_ms.saturating_sub(80))
-            } else {
-                None
-            };
+            skip_until_ms = (target_ms > 200).then(|| target_ms.saturating_sub(80));
         }
 
         if paused.load(Ordering::Relaxed) {
@@ -750,7 +703,7 @@ fn run_mf_video_thread(
         let mut ts_100ns: i64 = 0;
         let mut sample_opt: Option<IMFSample> = None;
 
-        let read_res = unsafe {
+        if let Err(err) = unsafe {
             reader.ReadSample(
                 video_idx,
                 0,
@@ -759,9 +712,7 @@ fn run_mf_video_thread(
                 Some(&mut ts_100ns),
                 Some(&mut sample_opt),
             )
-        };
-
-        if let Err(err) = read_res {
+        } {
             if frame_counter == 0 {
                 return Err(anyhow!("Media Foundation ReadSample failed: {err}"));
             }
@@ -775,24 +726,17 @@ fn run_mf_video_thread(
                 stride = s;
             }
         }
-
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
             break;
         }
-
         if (flags & (MF_SOURCE_READERF_STREAMTICK.0 as u32)) != 0 {
             continue;
         }
-
-        let Some(sample) = sample_opt else {
-            continue;
-        };
+        let Some(sample) = sample_opt else { continue };
 
         let pts_ms = (ts_100ns.max(0) / 10_000) as u64;
-
-        // Skip pre-roll frames between keyframe and exact seek target
-        if let Some(target_floor) = skip_until_ms {
-            if pts_ms < target_floor {
+        if let Some(floor) = skip_until_ms {
+            if pts_ms < floor {
                 continue;
             }
             skip_until_ms = None;
@@ -803,21 +747,18 @@ fn run_mf_video_thread(
         };
 
         frame_counter += 1;
-        let ambient = if frame_counter % 6 == 1 {
-            Some(sample_ambient_from_rgba(&rgba))
-        } else {
-            None
-        };
+        let ambient = (frame_counter % 8 == 1).then(|| sample_ambient_color(&rgba));
 
-        let ready = MfReadyFrame {
-            rgba,
-            pts_ms,
-            total_ms,
-            seek_gen: seek_gen.load(Ordering::Acquire),
-            ambient,
-        };
-
-        if frame_tx.send(ready).is_err() {
+        if frame_tx
+            .send(MfReadyFrame {
+                rgba,
+                pts_ms,
+                total_ms,
+                seek_gen: seek_gen.load(Ordering::Acquire),
+                ambient,
+            })
+            .is_err()
+        {
             break;
         }
     }
@@ -847,9 +788,7 @@ fn run_mf_audio_thread(
 
     if !has_video {
         if let Some(dur) = query_reader_duration_secs(&reader) {
-            if let Ok(mut d) = duration_shared.lock() {
-                *d = dur.max(1.0);
-            }
+            *duration_shared.lock() = dur.max(1.0);
             let dur_fmt = format!("{}:{:02}", (dur as u64) / 60, (dur as u64) % 60);
             let ui_dur = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -864,12 +803,13 @@ fn run_mf_audio_thread(
     let sink = open_wasapi_output(
         0,
         audio_clock_ms.clone(),
-        audio_clock_active.clone(),
+        audio_clock_active,
         paused.clone(),
         muted,
     )?;
 
     let audio_idx = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    let mut pcm_scratch: Vec<f32> = Vec::with_capacity(8192);
     let mut adapted: Vec<f32> = Vec::with_capacity(8192);
     let mut skip_until_ms: Option<u64> = None;
     let mut last_ui_sec: u64 = u64::MAX;
@@ -887,11 +827,7 @@ fn run_mf_audio_thread(
                 let _ = reader.Flush(audio_idx);
                 let _ = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target_100ns));
             }
-            skip_until_ms = if target_ms > 200 {
-                Some(target_ms.saturating_sub(40))
-            } else {
-                None
-            };
+            skip_until_ms = (target_ms > 200).then(|| target_ms.saturating_sub(40));
         }
 
         if paused.load(Ordering::Relaxed) {
@@ -904,7 +840,7 @@ fn run_mf_audio_thread(
         let mut ts_100ns: i64 = 0;
         let mut sample_opt: Option<IMFSample> = None;
 
-        let read_res = unsafe {
+        if unsafe {
             reader.ReadSample(
                 audio_idx,
                 0,
@@ -913,35 +849,29 @@ fn run_mf_audio_thread(
                 Some(&mut ts_100ns),
                 Some(&mut sample_opt),
             )
-        };
-        if read_res.is_err() {
+        }
+        .is_err()
+        {
             break;
         }
 
         if (flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32)) != 0 {
             unsafe {
                 if let Ok(mt) = reader.GetCurrentMediaType(audio_idx) {
-                    src_rate = mt
-                        .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                        .unwrap_or(src_rate);
-                    src_channels = mt
-                        .GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)
-                        .unwrap_or(src_channels as u32) as usize;
+                    src_rate = mt.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(src_rate);
+                    src_channels =
+                        mt.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(src_channels as u32) as usize;
                 }
             }
         }
-
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
             break;
         }
-
-        let Some(sample) = sample_opt else {
-            continue;
-        };
+        let Some(sample) = sample_opt else { continue };
 
         let pts_ms = (ts_100ns.max(0) / 10_000) as u64;
-        if let Some(floor_ms) = skip_until_ms {
-            if pts_ms < floor_ms {
+        if let Some(floor) = skip_until_ms {
+            if pts_ms < floor {
                 continue;
             }
             skip_until_ms = None;
@@ -951,23 +881,20 @@ fn run_mf_audio_thread(
         }
 
         unsafe {
-            let Ok(buf) = sample.ConvertToContiguousBuffer() else {
-                continue;
-            };
+            let Ok(buf) = sample.ConvertToContiguousBuffer() else { continue };
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut max_len: u32 = 0;
             let mut cur_len: u32 = 0;
             if buf.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len)).is_ok() {
                 if !ptr.is_null() && cur_len >= 4 {
-                    let f32_count = (cur_len as usize) / 4;
-                    let raw_bytes = std::slice::from_raw_parts(ptr, f32_count * 4);
-                    // Safe unaligned f32 conversion (zero UB even if buffer isn't 4-byte aligned)
-                    let mut pcm = Vec::with_capacity(f32_count);
-                    for ch in raw_bytes.chunks_exact(4) {
-                        pcm.push(f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]));
-                    }
+                    let raw = std::slice::from_raw_parts(ptr, (cur_len as usize) & !3);
+                    pcm_scratch.clear();
+                    pcm_scratch.extend(
+                        raw.chunks_exact(4)
+                            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+                    );
                     adapt_pcm(
-                        &pcm,
+                        &pcm_scratch,
                         src_channels.max(1),
                         src_rate.max(8_000),
                         sink.dst_channels,
@@ -980,21 +907,20 @@ fn run_mf_audio_thread(
             }
         }
 
-        // Update UI progress directly when playing audio-only without a video stream
         if !has_video || audio_only.load(Ordering::Relaxed) {
             let clk = audio_clock_ms.load(Ordering::Relaxed);
             position_shared.store(clk, Ordering::Relaxed);
             let sec = clk / 1000;
             if !has_video && sec != last_ui_sec {
                 last_ui_sec = sec;
-                let total_secs = duration_shared.lock().map(|g| *g).unwrap_or(240.0).max(1.0);
+                let total_secs = (*duration_shared.lock()).max(1.0);
                 let progress = (clk as f64 / (total_secs * 1000.0)).clamp(0.0, 1.0) as f32;
-                let time_str = format!("{}:{:02}", sec / 60, sec % 60);
+                let ts = format!("{}:{:02}", sec / 60, sec % 60);
                 let ui_c = ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = ui_c.upgrade() {
                         app.set_playback_progress(progress);
-                        app.set_current_time_text(SharedString::from(time_str.as_str()));
+                        app.set_current_time_text(SharedString::from(ts.as_str()));
                     }
                 });
             }

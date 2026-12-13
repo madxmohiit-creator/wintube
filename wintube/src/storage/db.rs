@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,7 +56,7 @@ struct StoreData {
     settings: HashMap<String, String>,
 }
 
-/// 100% pure-Rust atomic persistent local store (zero C/SQLite compilation required).
+/// Pure-Rust atomic local JSON store (zero C/SQLite build requirements).
 pub struct Database {
     path: PathBuf,
     state: Mutex<StoreData>,
@@ -104,7 +104,6 @@ impl Database {
         let tmp_path = self.path.with_extension("json.tmp");
         fs::write(&tmp_path, serialized)?;
         if fs::rename(&tmp_path, &self.path).is_err() {
-            // Fallback on Windows if destination file is briefly locked
             fs::copy(&tmp_path, &self.path)?;
             let _ = fs::remove_file(&tmp_path);
         }
@@ -113,8 +112,8 @@ impl Database {
 
     pub fn create_playlist(&self, name: &str, description: &str) -> Result<String> {
         let id = next_id("pl");
-        let mut guard = self.state.lock().unwrap();
-        guard.playlists.insert(
+        let mut g = self.state.lock();
+        g.playlists.insert(
             0,
             PlaylistRecord {
                 id: id.clone(),
@@ -124,21 +123,20 @@ impl Database {
                 video_ids: Vec::new(),
             },
         );
-        self.persist_locked(&guard)?;
+        self.persist_locked(&g)?;
         Ok(id)
     }
 
     pub fn delete_playlist(&self, id: &str) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        guard.playlists.retain(|p| p.id != id);
-        self.persist_locked(&guard)?;
-        Ok(())
+        let mut g = self.state.lock();
+        g.playlists.retain(|p| p.id != id);
+        self.persist_locked(&g)
     }
 
     pub fn add_video_to_default_playlist(&self, video_id: &str) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        if guard.playlists.is_empty() {
-            guard.playlists.push(PlaylistRecord {
+        let mut g = self.state.lock();
+        if g.playlists.is_empty() {
+            g.playlists.push(PlaylistRecord {
                 id: next_id("pl"),
                 name: "Saved".to_string(),
                 description: String::new(),
@@ -146,18 +144,17 @@ impl Database {
                 video_ids: Vec::new(),
             });
         }
-        if let Some(first) = guard.playlists.first_mut() {
+        if let Some(first) = g.playlists.first_mut() {
             if !first.video_ids.iter().any(|v| v == video_id) {
                 first.video_ids.push(video_id.to_string());
             }
         }
-        self.persist_locked(&guard)?;
-        Ok(())
+        self.persist_locked(&g)
     }
 
     pub fn list_playlists(&self) -> Result<Vec<StoredPlaylist>> {
-        let guard = self.state.lock().unwrap();
-        let mut list = guard.playlists.clone();
+        let g = self.state.lock();
+        let mut list = g.playlists.clone();
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Ok(list
             .into_iter()
@@ -171,9 +168,8 @@ impl Database {
     }
 
     pub fn list_playlist_videos(&self, playlist_id: &str) -> Result<Vec<String>> {
-        let guard = self.state.lock().unwrap();
-        Ok(guard
-            .playlists
+        let g = self.state.lock();
+        Ok(g.playlists
             .iter()
             .find(|p| p.id == playlist_id)
             .map(|p| p.video_ids.clone())
@@ -181,31 +177,29 @@ impl Database {
     }
 
     pub fn upsert_download(&self, item: &StoredDownload) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        if let Some(existing) = guard.downloads.iter_mut().find(|d| d.id == item.id) {
+        let mut g = self.state.lock();
+        if let Some(existing) = g.downloads.iter_mut().find(|d| d.id == item.id) {
             *existing = item.clone();
         } else {
-            guard.downloads.insert(0, item.clone());
+            g.downloads.insert(0, item.clone());
         }
-        self.persist_locked(&guard)?;
-        Ok(())
+        self.persist_locked(&g)
     }
 
     pub fn remove_download(&self, id: &str) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        guard.downloads.retain(|d| d.id != id);
-        self.persist_locked(&guard)?;
-        Ok(())
+        let mut g = self.state.lock();
+        g.downloads.retain(|d| d.id != id);
+        self.persist_locked(&g)
     }
 
     pub fn list_downloads(&self) -> Result<Vec<StoredDownload>> {
-        let guard = self.state.lock().unwrap();
-        Ok(guard.downloads.clone())
+        Ok(self.state.lock().downloads.clone())
     }
 
     pub fn find_completed_download(&self, video_id: &str) -> Result<Option<StoredDownload>> {
-        let guard = self.state.lock().unwrap();
-        Ok(guard
+        Ok(self
+            .state
+            .lock()
             .downloads
             .iter()
             .find(|d| d.video_id == video_id && d.status == "completed")
@@ -213,31 +207,25 @@ impl Database {
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let guard = self.state.lock().unwrap();
-        Ok(guard.settings.get(key).cloned())
+        Ok(self.state.lock().settings.get(key).cloned())
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        guard.settings.insert(key.to_string(), value.to_string());
-        self.persist_locked(&guard)?;
-        Ok(())
+        let mut g = self.state.lock();
+        g.settings.insert(key.to_string(), value.to_string());
+        self.persist_locked(&g)
     }
 
     pub fn record_watch(&self, video_id: &str, title: &str, channel: &str) -> Result<()> {
         let now = now_secs();
-        let mut guard = self.state.lock().unwrap();
-        if let Some(existing) = guard
-            .watch_history
-            .iter_mut()
-            .find(|h| h.video_id == video_id)
-        {
+        let mut g = self.state.lock();
+        if let Some(existing) = g.watch_history.iter_mut().find(|h| h.video_id == video_id) {
             existing.title = title.to_string();
             existing.channel = channel.to_string();
             existing.watch_count = existing.watch_count.saturating_add(1);
             existing.last_watched_at = now;
         } else {
-            guard.watch_history.push(WatchHistoryEntry {
+            g.watch_history.push(WatchHistoryEntry {
                 video_id: video_id.to_string(),
                 title: title.to_string(),
                 channel: channel.to_string(),
@@ -245,26 +233,23 @@ impl Database {
                 last_watched_at: now,
             });
         }
-        guard
-            .watch_history
+        g.watch_history
             .sort_by(|a, b| b.last_watched_at.cmp(&a.last_watched_at));
-        guard.watch_history.truncate(200);
-        self.persist_locked(&guard)?;
-        Ok(())
+        g.watch_history.truncate(200);
+        self.persist_locked(&g)
     }
 
     pub fn recent_watch_history(&self, limit: usize) -> Result<Vec<WatchHistoryEntry>> {
-        let guard = self.state.lock().unwrap();
-        let mut entries = guard.watch_history.clone();
+        let mut entries = self.state.lock().watch_history.clone();
         entries.sort_by(|a, b| b.last_watched_at.cmp(&a.last_watched_at));
         entries.truncate(limit);
         Ok(entries)
     }
 
     pub fn channel_affinities(&self) -> Result<HashMap<String, u32>> {
-        let guard = self.state.lock().unwrap();
+        let g = self.state.lock();
         let mut map: HashMap<String, u32> = HashMap::new();
-        for entry in &guard.watch_history {
+        for entry in &g.watch_history {
             if !entry.channel.is_empty() {
                 *map.entry(entry.channel.to_lowercase()).or_insert(0) += entry.watch_count;
             }
@@ -273,14 +258,12 @@ impl Database {
     }
 
     pub fn clear_watch_history(&self) -> Result<()> {
-        let mut guard = self.state.lock().unwrap();
-        guard.watch_history.clear();
-        self.persist_locked(&guard)?;
-        Ok(())
+        let mut g = self.state.lock();
+        g.watch_history.clear();
+        self.persist_locked(&g)
     }
 
     pub fn watch_history_count(&self) -> Result<usize> {
-        let guard = self.state.lock().unwrap();
-        Ok(guard.watch_history.len())
+        Ok(self.state.lock().watch_history.len())
     }
 }

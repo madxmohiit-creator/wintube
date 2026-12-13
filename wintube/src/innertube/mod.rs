@@ -1,3 +1,3 @@
 pub mod client;
-pub mod hls;
 pub mod models;
+pub mod parser;

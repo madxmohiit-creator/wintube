@@ -9,14 +9,21 @@ use serde_json::{json, Value};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::sync::RwLock;
 
-pub type DecodedImage = Option<SharedPixelBuffer<Rgba8Pixel>>;
-
-use super::hls::HlsMasterManifest;
 use super::models::{
     AudioTrackOption, ChannelProfile, PlayerManifest, StreamFormat, VideoComment, VideoEngagement,
     VideoMetadata,
 };
+use super::parser::{
+    collect_channel_renderers, collect_short_renderers, collect_video_renderers,
+    extract_comments_from_next, extract_embedded_json, extract_json_string_field,
+    find_channel_renderer, find_comment_count_text, find_comments_continuation_token,
+    find_like_button_title, format_compact_count, format_seconds, normalize_https_url,
+    parse_compact_count, parse_hls_audio_tracks, parse_relative_age_minutes, read_text,
+    url_encode_query,
+};
 use crate::storage::db::WatchHistoryEntry;
+
+pub type DecodedImage = Option<SharedPixelBuffer<Rgba8Pixel>>;
 
 const YOUTUBE_ORIGIN: &str = "https://www.youtube.com";
 const YT_CONSENT_COOKIE: &str = "SOCS=CAI";
@@ -30,11 +37,10 @@ const ANDROID_VR_UA: &str =
     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const ANDROID_VR_FALLBACK_UA: &str =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-const ANDROID_UA: &str =
-    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 
 #[derive(Debug, Clone)]
-struct InnerTubeSession {
+struct WebSession {
     api_key: String,
     client_version: String,
     visitor_data: String,
@@ -42,7 +48,7 @@ struct InnerTubeSession {
 
 pub struct InnerTubeClient {
     http: Client,
-    session: Arc<RwLock<Option<InnerTubeSession>>>,
+    web_session: Arc<RwLock<Option<WebSession>>>,
     client_visitors: Arc<RwLock<HashMap<String, String>>>,
 }
 
@@ -55,7 +61,7 @@ impl InnerTubeClient {
             .build()?;
         Ok(Self {
             http,
-            session: Arc::new(RwLock::new(None)),
+            web_session: Arc::new(RwLock::new(None)),
             client_visitors: Arc::new(RwLock::new(HashMap::new())),
         })
     }
@@ -69,41 +75,14 @@ impl InnerTubeClient {
         Ok(res.bytes().await?.to_vec())
     }
 
-    /// Dynamically bootstraps YouTube's public web InnerTube key, version & visitorData session identity.
-    async fn ensure_session(&self) -> Result<InnerTubeSession> {
-        if let Some(existing) = self.session.read().await.clone() {
+    async fn ensure_web_session(&self) -> Result<WebSession> {
+        if let Some(existing) = self.web_session.read().await.clone() {
             return Ok(existing);
         }
 
-        // 1. Cold-bootstrap persistent visitorData via /youtubei/v1/visitor_id
-        let mut visitor_data = String::new();
-        let vid_payload = json!({
-            "context": {
-                "client": {
-                    "clientName": "WEB",
-                    "clientVersion": "2.20260301.01.00",
-                    "hl": "en",
-                    "gl": "US"
-                }
-            }
-        });
-        if let Ok(resp) = self
-            .http
-            .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
-            .header("User-Agent", DESKTOP_UA)
-            .header("Origin", YOUTUBE_ORIGIN)
-            .json(&vid_payload)
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(vd) = v["responseContext"]["visitorData"].as_str() {
-                        visitor_data = vd.to_string();
-                    }
-                }
-            }
-        }
+        let mut visitor_data = self
+            .ensure_client_visitor_data("WEB", "WEB", "2.20260301.01.00", "1", DESKTOP_UA)
+            .await;
 
         let html = self
             .http
@@ -125,16 +104,65 @@ impl InnerTubeClient {
             visitor_data = extract_json_string_field(&html, "VISITOR_DATA").unwrap_or_default();
         }
 
-        let sess = InnerTubeSession {
+        let sess = WebSession {
             api_key,
             client_version,
             visitor_data,
         };
-        *self.session.write().await = Some(sess.clone());
+        *self.web_session.write().await = Some(sess.clone());
         Ok(sess)
     }
 
-    /// Fires YouTube's videostats playback telemetry URL so session personalization tracks playback.
+    /// Fetches & caches a client-matched visitorData token via `/youtubei/v1/visitor_id`.
+    async fn ensure_client_visitor_data(
+        &self,
+        cache_key: &str,
+        client_name: &str,
+        client_version: &str,
+        client_header: &str,
+        ua: &str,
+    ) -> String {
+        if let Some(existing) = self.client_visitors.read().await.get(cache_key).cloned() {
+            return existing;
+        }
+        let payload = json!({
+            "context": {
+                "client": {
+                    "clientName": client_name,
+                    "clientVersion": client_version,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let mut visitor = String::new();
+        if let Ok(resp) = self
+            .http
+            .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
+            .header("User-Agent", ua)
+            .header("X-YouTube-Client-Name", client_header)
+            .header("X-YouTube-Client-Version", client_version)
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(vd) = v["responseContext"]["visitorData"].as_str() {
+                        visitor = vd.to_string();
+                    }
+                }
+            }
+        }
+        if !visitor.is_empty() {
+            self.client_visitors
+                .write()
+                .await
+                .insert(cache_key.to_string(), visitor.clone());
+        }
+        visitor
+    }
+
     pub async fn ping_playback_tracking(&self, base_url: &str, user_agent: &str) {
         if !base_url.starts_with("https://") {
             return;
@@ -147,67 +175,55 @@ impl InnerTubeClient {
                 .unwrap_or(0x5275737454756265)
         );
         let sep = if base_url.contains('?') { '&' } else { '?' };
-        let url = format!("{base_url}{sep}cpn={cpn}&ver=2");
         let _ = self
             .http
-            .get(&url)
+            .get(format!("{base_url}{sep}cpn={cpn}&ver=2"))
             .header("User-Agent", user_agent)
             .send()
             .await;
     }
 
-    /// Fetches & decodes a single remote image into a thread-safe RGBA pixel buffer in pure Rust.
     pub async fn fetch_image(&self, url: &str) -> DecodedImage {
         if url.is_empty() {
             return None;
         }
-        let normalized = if url.starts_with("//") {
-            format!("https:{url}")
-        } else {
-            url.to_string()
-        };
-        if let Ok(bytes) = self.fetch_bytes(&normalized).await {
-            if let Ok(decoded) = image::load_from_memory(&bytes) {
-                let rgba = decoded.to_rgba8();
-                let (w, h) = rgba.dimensions();
-                return Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h));
-            }
-        }
-        None
+        let normalized = normalize_https_url(url);
+        let bytes = self.fetch_bytes(&normalized).await.ok()?;
+        let decoded = image::load_from_memory(&bytes).ok()?;
+        let rgba = decoded.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h))
     }
 
     async fn fetch_images_parallel(&self, urls: Vec<String>) -> Vec<DecodedImage> {
-        let mut futs = Vec::with_capacity(urls.len());
-        for url in urls {
-            futs.push(async move { self.fetch_image(&url).await });
-        }
+        let futs: Vec<_> = urls
+            .into_iter()
+            .map(|url| async move { self.fetch_image(&url).await })
+            .collect();
         stream::iter(futs).buffered(8).collect().await
     }
 
-    /// Parallel concurrent thumbnail fetching & RGBA decoding for raw Rust performance.
     pub async fn fetch_thumbnails_parallel(&self, videos: &[VideoMetadata]) -> Vec<DecodedImage> {
-        let urls: Vec<String> = videos.iter().map(|v| v.thumbnail_url.clone()).collect();
-        self.fetch_images_parallel(urls).await
+        self.fetch_images_parallel(videos.iter().map(|v| v.thumbnail_url.clone()).collect())
+            .await
     }
 
     pub async fn fetch_comment_avatars_parallel(
         &self,
         comments: &[VideoComment],
     ) -> Vec<DecodedImage> {
-        let urls: Vec<String> = comments.iter().map(|c| c.avatar_url.clone()).collect();
-        self.fetch_images_parallel(urls).await
+        self.fetch_images_parallel(comments.iter().map(|c| c.avatar_url.clone()).collect())
+            .await
     }
 
     pub async fn fetch_channel_avatars_parallel(
         &self,
         channels: &[ChannelProfile],
     ) -> Vec<DecodedImage> {
-        let urls: Vec<String> = channels.iter().map(|c| c.avatar_url.clone()).collect();
-        self.fetch_images_parallel(urls).await
+        self.fetch_images_parallel(channels.iter().map(|c| c.avatar_url.clone()).collect())
+            .await
     }
 
-    /// Fetches real likes, dislikes (via Return YouTube Dislike + YouTube watch payload)
-    /// and real top comments directly via YouTube's /youtubei/v1/next continuation token.
     pub async fn fetch_video_engagement(&self, video_id: &str) -> Result<VideoEngagement> {
         let mut likes: u64 = 0;
         let mut dislikes: u64 = 0;
@@ -215,86 +231,88 @@ impl InnerTubeClient {
         let mut comment_count_text = String::new();
         let mut comments: Vec<VideoComment> = Vec::new();
 
-        // 1. Return YouTube Dislike public API for accurate likes + dislikes counts
-        if let Ok(resp) = self
-            .http
-            .get(format!(
-                "https://returnyoutubedislikeapi.com/votes?videoId={video_id}"
-            ))
-            .header("User-Agent", DESKTOP_UA)
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    likes = v["likes"].as_u64().unwrap_or(0);
-                    dislikes = v["dislikes"].as_u64().unwrap_or(0);
-                }
-            }
+        // Fetch Return YouTube Dislike + watch page in parallel
+        let ryd_fut = async {
+            let resp = self
+                .http
+                .get(format!(
+                    "https://returnyoutubedislikeapi.com/votes?videoId={video_id}"
+                ))
+                .header("User-Agent", DESKTOP_UA)
+                .send()
+                .await
+                .ok()?;
+            resp.status().is_success().then_some(resp)?.json::<Value>().await.ok()
+        };
+        let watch_fut = async {
+            let resp = self
+                .http
+                .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .send()
+                .await
+                .ok()?;
+            resp.status().is_success().then_some(resp)?.text().await.ok()
+        };
+
+        let (ryd_opt, html_opt) = tokio::join!(ryd_fut, watch_fut);
+
+        if let Some(v) = ryd_opt {
+            likes = v["likes"].as_u64().unwrap_or(0);
+            dislikes = v["dislikes"].as_u64().unwrap_or(0);
         }
 
-        // 2. YouTube watch page for official like fallback + comments continuation token
-        if let Ok(resp) = self
-            .http
-            .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
-            .header("User-Agent", DESKTOP_UA)
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(html) = resp.text().await {
-                    let api_key = extract_json_string_field(&html, "INNERTUBE_API_KEY");
-                    let client_ver = extract_json_string_field(&html, "INNERTUBE_CLIENT_VERSION")
-                        .unwrap_or_else(|| "2.20250520.01.00".to_string());
+        if let Some(html) = html_opt {
+            let api_key = extract_json_string_field(&html, "INNERTUBE_API_KEY");
+            let client_ver = extract_json_string_field(&html, "INNERTUBE_CLIENT_VERSION")
+                .unwrap_or_else(|| "2.20260301.01.00".to_string());
 
-                    if let Some(initial) = extract_embedded_json(&html, "var ytInitialData")
-                        .or_else(|| extract_embedded_json(&html, "ytInitialData"))
-                    {
-                        if let Some(lbl) = find_like_button_title(&initial) {
-                            let parsed_official = parse_compact_count(&lbl);
-                            if parsed_official > likes || likes < 10 {
-                                like_text = lbl;
-                                if parsed_official > 0 {
-                                    likes = parsed_official;
-                                }
+            if let Some(initial) = extract_embedded_json(&html, "var ytInitialData")
+                .or_else(|| extract_embedded_json(&html, "ytInitialData"))
+            {
+                if let Some(lbl) = find_like_button_title(&initial) {
+                    let parsed_official = parse_compact_count(&lbl);
+                    if parsed_official > likes || likes < 10 {
+                        like_text = lbl;
+                        if parsed_official > 0 {
+                            likes = parsed_official;
+                        }
+                    }
+                }
+                if let Some(count_str) = find_comment_count_text(&initial) {
+                    comment_count_text = count_str;
+                }
+                if let (Some(key), Some(token)) =
+                    (api_key, find_comments_continuation_token(&initial))
+                {
+                    let payload = json!({
+                        "context": {
+                            "client": {
+                                "clientName": "WEB",
+                                "clientVersion": client_ver,
+                                "hl": "en",
+                                "gl": "US",
+                                "platform": "DESKTOP"
                             }
-                        }
-                        if let Some(count_str) = find_comment_count_text(&initial) {
-                            comment_count_text = count_str;
-                        }
-                        if let (Some(key), Some(token)) =
-                            (api_key, find_comments_continuation_token(&initial))
-                        {
-                            let payload = json!({
-                                "context": {
-                                    "client": {
-                                        "clientName": "WEB",
-                                        "clientVersion": client_ver,
-                                        "hl": "en",
-                                        "gl": "US",
-                                        "platform": "DESKTOP"
-                                    }
-                                },
-                                "continuation": token
-                            });
-                            if let Ok(c_resp) = self
-                                .http
-                                .post(format!(
-                                    "{YOUTUBE_ORIGIN}/youtubei/v1/next?key={key}&prettyPrint=false"
-                                ))
-                                .header("User-Agent", DESKTOP_UA)
-                                .header("Origin", YOUTUBE_ORIGIN)
-                                .header("Referer", format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
-                                .json(&payload)
-                                .send()
-                                .await
-                            {
-                                if c_resp.status().is_success() {
-                                    if let Ok(c_json) = c_resp.json::<Value>().await {
-                                        comments = extract_comments_from_next(&c_json, 24);
-                                    }
-                                }
+                        },
+                        "continuation": token
+                    });
+                    if let Ok(c_resp) = self
+                        .http
+                        .post(format!(
+                            "{YOUTUBE_ORIGIN}/youtubei/v1/next?key={key}&prettyPrint=false"
+                        ))
+                        .header("User-Agent", DESKTOP_UA)
+                        .header("Origin", YOUTUBE_ORIGIN)
+                        .header("Referer", format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+                        .json(&payload)
+                        .send()
+                        .await
+                    {
+                        if c_resp.status().is_success() {
+                            if let Ok(c_json) = c_resp.json::<Value>().await {
+                                comments = extract_comments_from_next(&c_json, 24);
                             }
                         }
                     }
@@ -328,9 +346,10 @@ impl InnerTubeClient {
         })
     }
 
-    /// Resolves a YouTube channel directly in pure Rust (zero external browser)
-    /// returning channel profile metadata + latest uploaded videos.
-    pub async fn fetch_channel(&self, channel_query: &str) -> Result<(ChannelProfile, Vec<VideoMetadata>)> {
+    pub async fn fetch_channel(
+        &self,
+        channel_query: &str,
+    ) -> Result<(ChannelProfile, Vec<VideoMetadata>)> {
         let mut profile = ChannelProfile {
             name: channel_query.to_string(),
             ..Default::default()
@@ -437,12 +456,11 @@ impl InnerTubeClient {
         Ok((profile, videos))
     }
 
-    /// Queries YouTube public web /youtubei/v1/browse directly (FEwhat_to_watch -> FEtrending -> search).
     pub async fn browse_home(&self) -> Result<Vec<VideoMetadata>> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
 
-        if let Ok(sess) = self.ensure_session().await {
+        if let Ok(sess) = self.ensure_web_session().await {
             for browse_id in ["FEwhat_to_watch", "FEtrending"] {
                 let mut client_ctx = json!({
                     "clientName": "WEB",
@@ -499,8 +517,6 @@ impl InnerTubeClient {
                 b2.unwrap_or_default(),
                 b3.unwrap_or_default(),
             ];
-
-            // Round-robin interleave across topics so the Home feed feels diverse and lively
             for round in 0..8 {
                 for batch in &batches {
                     if let Some(v) = batch.get(round) {
@@ -518,13 +534,11 @@ impl InnerTubeClient {
         Ok(out)
     }
 
-    /// Queries YouTube's official /youtubei/v1/next related-video recommendation graph
-    /// with automatic public watch page ytInitialData fallback.
     pub async fn fetch_related_official(&self, video_id: &str) -> Result<Vec<VideoMetadata>> {
         let mut results = Vec::new();
         let mut seen = HashSet::new();
 
-        if let Ok(sess) = self.ensure_session().await {
+        if let Ok(sess) = self.ensure_web_session().await {
             let payload = json!({
                 "context": {
                     "client": {
@@ -537,7 +551,6 @@ impl InnerTubeClient {
                 },
                 "videoId": video_id
             });
-
             if let Ok(resp) = self
                 .http
                 .post(format!(
@@ -571,7 +584,6 @@ impl InnerTubeClient {
                 .error_for_status()?
                 .text()
                 .await?;
-
             if let Some(initial_data) = extract_embedded_json(&html, "var ytInitialData")
                 .or_else(|| extract_embedded_json(&html, "ytInitialData"))
             {
@@ -582,8 +594,6 @@ impl InnerTubeClient {
         Ok(results)
     }
 
-    /// Personalized recommendation algorithm combining YouTube's official related-video graph
-    /// across recently watched videos with local channel affinity & creator diversity ranking.
     pub async fn recommend_for_user(
         &self,
         history: &[WatchHistoryEntry],
@@ -632,10 +642,7 @@ impl InnerTubeClient {
 
                 scored
                     .entry(video.id.clone())
-                    .and_modify(|(score, _)| {
-                        // Co-occurrence bonus when YouTube recommends the same video across multiple watched seeds
-                        *score += rank_score + 12.0;
-                    })
+                    .and_modify(|(score, _)| *score += rank_score + 12.0)
                     .or_insert((rank_score + chan_boost, video));
             }
         }
@@ -647,14 +654,14 @@ impl InnerTubeClient {
         let mut ranked: Vec<(f64, VideoMetadata)> = scored.into_values().collect();
         ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        // Interleave creators so no single channel dominates the top grid
         let mut final_list = Vec::with_capacity(28);
         let mut deferred = Vec::new();
         let mut channel_counts: HashMap<String, usize> = HashMap::new();
 
         for (_, video) in ranked {
-            let key = video.channel.to_lowercase();
-            let count = channel_counts.entry(key).or_insert(0);
+            let count = channel_counts
+                .entry(video.channel.to_lowercase())
+                .or_insert(0);
             if *count < 2 {
                 *count += 1;
                 final_list.push(video);
@@ -675,17 +682,11 @@ impl InnerTubeClient {
         Ok(final_list)
     }
 
-    /// Queries YouTube public web /youtubei/v1/search directly with ytInitialData fallback.
     pub async fn search(&self, query: &str) -> Result<Vec<VideoMetadata>> {
         let (videos, _) = self.search_with_filter(query, "relevance").await?;
         Ok(videos)
     }
 
-    /// Queries YouTube public web search with official filter params:
-    /// - "relevance": Most Relevant (default)
-    /// - "latest": Latest First (This Week `EgIIAw==` -> This Month `EgIIBA==` + newest-first sort)
-    /// - "channels": Channels only (`EgIQAg==`)
-    /// - "shorts": YouTube Shorts only (`EgIQCQ==`)
     pub async fn search_with_filter(
         &self,
         query: &str,
@@ -706,7 +707,7 @@ impl InnerTubeClient {
         for sp in sp_candidates {
             let mut got_results = false;
 
-            if let Ok(sess) = self.ensure_session().await {
+            if let Ok(sess) = self.ensure_web_session().await {
                 let mut payload = json!({
                     "context": {
                         "client": {
@@ -740,23 +741,14 @@ impl InnerTubeClient {
                 {
                     if resp.status().is_success() {
                         if let Ok(data) = resp.json::<Value>().await {
-                            match filter {
-                                "channels" => {
-                                    collect_channel_renderers(&data, &mut channels, &mut seen_channels, 24);
-                                    got_results = !channels.is_empty();
-                                }
-                                "shorts" => {
-                                    collect_short_renderers(&data, &mut videos, &mut seen_videos, 30);
-                                    if videos.is_empty() {
-                                        collect_video_renderers(&data, &mut videos, &mut seen_videos, 24);
-                                    }
-                                    got_results = !videos.is_empty();
-                                }
-                                _ => {
-                                    collect_video_renderers(&data, &mut videos, &mut seen_videos, 30);
-                                    got_results = videos.len() >= 8;
-                                }
-                            }
+                            got_results = collect_search_payload(
+                                &data,
+                                filter,
+                                &mut videos,
+                                &mut channels,
+                                &mut seen_videos,
+                                &mut seen_channels,
+                            );
                         }
                     }
                 }
@@ -785,23 +777,14 @@ impl InnerTubeClient {
                             if let Some(data) = extract_embedded_json(&html, "var ytInitialData")
                                 .or_else(|| extract_embedded_json(&html, "ytInitialData"))
                             {
-                                match filter {
-                                    "channels" => {
-                                        collect_channel_renderers(&data, &mut channels, &mut seen_channels, 24);
-                                        got_results = !channels.is_empty();
-                                    }
-                                    "shorts" => {
-                                        collect_short_renderers(&data, &mut videos, &mut seen_videos, 30);
-                                        if videos.is_empty() {
-                                            collect_video_renderers(&data, &mut videos, &mut seen_videos, 24);
-                                        }
-                                        got_results = !videos.is_empty();
-                                    }
-                                    _ => {
-                                        collect_video_renderers(&data, &mut videos, &mut seen_videos, 30);
-                                        got_results = videos.len() >= 8;
-                                    }
-                                }
+                                got_results = collect_search_payload(
+                                    &data,
+                                    filter,
+                                    &mut videos,
+                                    &mut channels,
+                                    &mut seen_videos,
+                                    &mut seen_channels,
+                                );
                             }
                         }
                     }
@@ -820,407 +803,227 @@ impl InnerTubeClient {
         Ok((videos, channels))
     }
 
-    /// Fetches & caches a client-matched visitorData token via /youtubei/v1/visitor_id
-    /// using that specific native client's identity (never leaks desktop WEB visitorData to mobile/VR).
-    async fn ensure_client_visitor_data(
-        &self,
-        cache_key: &str,
-        client_name: &str,
-        client_version: &str,
-        client_header: &str,
-        ua: &str,
-    ) -> String {
-        if let Some(existing) = self.client_visitors.read().await.get(cache_key).cloned() {
-            return existing;
-        }
-        let payload = json!({
-            "context": {
-                "client": {
-                    "clientName": client_name,
-                    "clientVersion": client_version,
-                    "hl": "en",
-                    "gl": "US"
-                }
-            }
-        });
-        let mut visitor = String::new();
-        if let Ok(resp) = self
-            .http
-            .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
-            .header("User-Agent", ua)
-            .header("X-YouTube-Client-Name", client_header)
-            .header("X-YouTube-Client-Version", client_version)
-            .json(&payload)
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    if let Some(vd) = v["responseContext"]["visitorData"].as_str() {
-                        visitor = vd.to_string();
-                    }
-                }
-            }
-        }
-        if !visitor.is_empty() {
-            self.client_visitors
-                .write()
-                .await
-                .insert(cache_key.to_string(), visitor.clone());
-        }
-        visitor
-    }
-
-    /// Probes a googlevideo stream URL at byte 0 AND (when large enough) mid-stream so
-    /// SABR/403-trapped clients are rejected before playback starts.
     async fn probe_stream_live(&self, url: &str, ua: &str, content_len: Option<u64>) -> bool {
         let sep = if url.contains('?') { '&' } else { '?' };
-        let head_url = format!("{url}{sep}range=0-65535");
-        let head_ok = match self
+        let head_ok = self
             .http
-            .get(&head_url)
+            .get(format!("{url}{sep}range=0-65535"))
             .header("User-Agent", ua)
             .timeout(Duration::from_secs(6))
             .send()
             .await
-        {
-            Ok(r) => r.status().is_success() || r.status().as_u16() == 206,
-            Err(_) => false,
-        };
+            .map(|r| r.status().is_success() || r.status().as_u16() == 206)
+            .unwrap_or(false);
         if !head_ok {
             return false;
         }
-
-        // Secondary mid-stream probe catches clients that allow byte 0 but return HTTP 403 on seek
         if content_len.unwrap_or(0) > 2_500_000 {
-            let mid_url = format!("{url}{sep}range=1048576-1114111");
-            return match self
+            return self
                 .http
-                .get(&mid_url)
+                .get(format!("{url}{sep}range=1048576-1114111"))
                 .header("User-Agent", ua)
                 .timeout(Duration::from_secs(6))
                 .send()
                 .await
-            {
-                Ok(r) => r.status().is_success() || r.status().as_u16() == 206,
-                Err(_) => false,
-            };
+                .map(|r| r.status().is_success() || r.status().as_u16() == 206)
+                .unwrap_or(false);
         }
-
         true
     }
 
-    /// Resolves direct unscrambled video & audio streams using a verified native client waterfall
-    /// with client-matched visitorData and live 2-point HTTP 403 probing.
     pub async fn fetch_player(&self, video_id: &str) -> Result<PlayerManifest> {
         self.fetch_player_excluding(video_id, &[]).await
     }
 
-    /// Same as `fetch_player`, but skips any clients listed in `exclude_clients` so the
-    /// loopback media proxy can transparently rotate away from any client that returns HTTP 403 at runtime.
     pub async fn fetch_player_excluding(
         &self,
         video_id: &str,
         exclude_clients: &[String],
     ) -> Result<PlayerManifest> {
-        struct NativeProfile<'a> {
+        struct Profile<'a> {
             name: &'a str,
-            api_client_name: &'a str,
-            client_header: &'a str,
+            api_name: &'a str,
+            header_id: &'a str,
             version: &'a str,
             ua: &'a str,
             client_json: Value,
         }
 
         let profiles = [
-            NativeProfile {
+            Profile {
                 name: "IOS",
-                api_client_name: "IOS",
-                client_header: "5",
+                api_name: "IOS",
+                header_id: "5",
                 version: "20.10.4",
                 ua: IOS_UA,
                 client_json: json!({
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "en",
-                    "gl": "US"
+                    "clientName": "IOS", "clientVersion": "20.10.4",
+                    "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                    "osName": "iPhone", "osVersion": "18.3.2.22D82",
+                    "hl": "en", "gl": "US"
                 }),
             },
-            NativeProfile {
+            Profile {
                 name: "ANDROID_VR",
-                api_client_name: "ANDROID_VR",
-                client_header: "28",
+                api_name: "ANDROID_VR",
+                header_id: "28",
                 version: "1.60.19",
                 ua: ANDROID_VR_UA,
                 client_json: json!({
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.60.19",
-                    "deviceMake": "Oculus",
-                    "deviceModel": "Quest 3",
-                    "androidSdkVersion": 32,
-                    "osName": "Android",
-                    "osVersion": "12L",
-                    "hl": "en",
-                    "gl": "US"
+                    "clientName": "ANDROID_VR", "clientVersion": "1.60.19",
+                    "deviceMake": "Oculus", "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
+                    "hl": "en", "gl": "US"
                 }),
             },
-            NativeProfile {
+            Profile {
                 name: "ANDROID",
-                api_client_name: "ANDROID",
-                client_header: "3",
+                api_name: "ANDROID",
+                header_id: "3",
                 version: "20.10.38",
                 ua: ANDROID_UA,
                 client_json: json!({
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.10.38",
-                    "androidSdkVersion": 34,
-                    "osName": "Android",
-                    "osVersion": "14",
-                    "hl": "en",
-                    "gl": "US"
+                    "clientName": "ANDROID", "clientVersion": "20.10.38",
+                    "androidSdkVersion": 34, "osName": "Android", "osVersion": "14",
+                    "hl": "en", "gl": "US"
                 }),
             },
-            NativeProfile {
+            Profile {
                 name: "VISIONOS",
-                api_client_name: "VISIONOS",
-                client_header: "101",
+                api_name: "VISIONOS",
+                header_id: "101",
                 version: "1.02",
                 ua: VISIONOS_UA,
                 client_json: json!({
-                    "clientName": "VISIONOS",
-                    "clientVersion": "1.02",
-                    "deviceMake": "Apple",
-                    "deviceModel": "RealityDevice17,1",
-                    "osName": "visionOS",
-                    "osVersion": "2.0",
-                    "hl": "en",
-                    "gl": "US"
+                    "clientName": "VISIONOS", "clientVersion": "1.02",
+                    "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+                    "osName": "visionOS", "osVersion": "2.0",
+                    "hl": "en", "gl": "US"
                 }),
             },
-            NativeProfile {
+            Profile {
                 name: "ANDROID_VR_FALLBACK",
-                api_client_name: "ANDROID_VR",
-                client_header: "28",
+                api_name: "ANDROID_VR",
+                header_id: "28",
                 version: "1.65.10",
                 ua: ANDROID_VR_FALLBACK_UA,
                 client_json: json!({
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.65.10",
-                    "deviceMake": "Oculus",
-                    "deviceModel": "Quest 3",
-                    "androidSdkVersion": 32,
-                    "osName": "Android",
-                    "osVersion": "12L",
-                    "hl": "en",
-                    "gl": "US"
+                    "clientName": "ANDROID_VR", "clientVersion": "1.65.10",
+                    "deviceMake": "Oculus", "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L",
+                    "hl": "en", "gl": "US"
                 }),
             },
         ];
 
-        // Tuple: (json_payload, client_name, user_agent, allow_progressive)
         let mut chosen: Option<(Value, String, String, bool)> = None;
-        let mut fallback_unverified: Option<(Value, String, String, bool)> = None;
+        let mut fallback: Option<(Value, String, String, bool)> = None;
 
-        for profile in &profiles {
-            if exclude_clients
-                .iter()
-                .any(|ex| ex.eq_ignore_ascii_case(profile.name))
-            {
+        for p in &profiles {
+            if exclude_clients.iter().any(|ex| ex.eq_ignore_ascii_case(p.name)) {
                 continue;
             }
 
-            let visitor_data = self
-                .ensure_client_visitor_data(
-                    profile.name,
-                    profile.api_client_name,
-                    profile.version,
-                    profile.client_header,
-                    profile.ua,
-                )
+            let visitor = self
+                .ensure_client_visitor_data(p.name, p.api_name, p.version, p.header_id, p.ua)
                 .await;
 
-            let mut client_ctx = profile.client_json.clone();
-            if !visitor_data.is_empty() {
-                client_ctx["visitorData"] = Value::String(visitor_data.clone());
+            let mut client_ctx = p.client_json.clone();
+            if !visitor.is_empty() {
+                client_ctx["visitorData"] = Value::String(visitor.clone());
             }
 
             let payload = json!({
-                "context": {
-                    "client": client_ctx
-                },
+                "context": { "client": client_ctx },
                 "videoId": video_id,
                 "contentCheckOk": true,
                 "racyCheckOk": true
             });
 
-            // Never send desktop Origin: https://www.youtube.com to native mobile/VR clients!
             let mut req = self
                 .http
                 .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/player?prettyPrint=false"))
-                .header("X-YouTube-Client-Name", profile.client_header)
-                .header("X-YouTube-Client-Version", profile.version)
-                .header("User-Agent", profile.ua)
+                .header("X-YouTube-Client-Name", p.header_id)
+                .header("X-YouTube-Client-Version", p.version)
+                .header("User-Agent", p.ua)
                 .json(&payload);
-
-            if !visitor_data.is_empty() {
-                req = req.header("X-Goog-Visitor-Id", &visitor_data);
+            if !visitor.is_empty() {
+                req = req.header("X-Goog-Visitor-Id", &visitor);
             }
 
-            let Ok(resp) = req.send().await else {
-                continue;
-            };
+            let Ok(resp) = req.send().await else { continue };
             if !resp.status().is_success() {
                 continue;
             }
-            let Ok(json_val) = resp.json::<Value>().await else {
-                continue;
-            };
-
-            let status = json_val["playabilityStatus"]["status"]
-                .as_str()
-                .unwrap_or("");
-            if status != "OK" {
+            let Ok(json_val) = resp.json::<Value>().await else { continue };
+            if json_val["playabilityStatus"]["status"].as_str() != Some("OK") {
                 continue;
             }
 
-            let prog_candidate = json_val["streamingData"]["formats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|f| {
-                    f["url"].as_str().is_some()
-                        && f["mimeType"]
-                            .as_str()
-                            .map(|m| m.contains("video/mp4") && m.contains("avc1"))
-                            .unwrap_or(false)
-                })
-                .and_then(|f| {
-                    Some((
-                        f["url"].as_str()?.to_string(),
-                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
-                    ))
-                });
+            let prog = first_stream_candidate(&json_val["streamingData"]["formats"], true);
+            let adap = first_stream_candidate(&json_val["streamingData"]["adaptiveFormats"], true);
+            let aud = first_stream_candidate(&json_val["streamingData"]["adaptiveFormats"], false);
 
-            let adap_candidate = json_val["streamingData"]["adaptiveFormats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|f| {
-                    f["url"].as_str().is_some()
-                        && f["mimeType"]
-                            .as_str()
-                            .map(|m| m.contains("video/mp4") && m.contains("avc1"))
-                            .unwrap_or(false)
-                })
-                .and_then(|f| {
-                    Some((
-                        f["url"].as_str()?.to_string(),
-                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
-                    ))
-                });
-
-            let aud_candidate = json_val["streamingData"]["adaptiveFormats"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|f| {
-                    f["url"].as_str().is_some()
-                        && f["mimeType"]
-                            .as_str()
-                            .map(|m| m.starts_with("audio/mp4"))
-                            .unwrap_or(false)
-                })
-                .and_then(|f| {
-                    Some((
-                        f["url"].as_str()?.to_string(),
-                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
-                    ))
-                });
-
-            // Verify adaptive H.264 + audio (preferred for HD + Media Foundation GPU decode)
-            let adap_ok = match (&adap_candidate, &aud_candidate) {
+            let adap_ok = match (&adap, &aud) {
                 (Some((vu, vl)), Some((au, al))) => {
                     let (v_ok, a_ok) = tokio::join!(
-                        self.probe_stream_live(vu, profile.ua, *vl),
-                        self.probe_stream_live(au, profile.ua, *al),
+                        self.probe_stream_live(vu, p.ua, *vl),
+                        self.probe_stream_live(au, p.ua, *al),
                     );
                     v_ok && a_ok
                 }
-                (Some((vu, vl)), None) => self.probe_stream_live(vu, profile.ua, *vl).await,
+                (Some((vu, vl)), None) => self.probe_stream_live(vu, p.ua, *vl).await,
                 _ => false,
             };
-
-            let prog_ok = match &prog_candidate {
-                Some((pu, pl)) => self.probe_stream_live(pu, profile.ua, *pl).await,
+            let prog_ok = match &prog {
+                Some((pu, pl)) => self.probe_stream_live(pu, p.ua, *pl).await,
                 None => false,
             };
 
             if adap_ok || prog_ok {
-                chosen = Some((
-                    json_val,
-                    profile.name.to_string(),
-                    profile.ua.to_string(),
-                    prog_ok,
-                ));
+                chosen = Some((json_val, p.name.to_string(), p.ua.to_string(), prog_ok));
                 break;
-            } else if (adap_candidate.is_some()
-                || prog_candidate.is_some()
+            } else if (adap.is_some()
+                || prog.is_some()
                 || json_val["streamingData"]["hlsManifestUrl"].as_str().is_some())
-                && fallback_unverified.is_none()
+                && fallback.is_none()
             {
-                fallback_unverified = Some((
-                    json_val,
-                    profile.name.to_string(),
-                    profile.ua.to_string(),
-                    prog_candidate.is_some(),
-                ));
+                fallback = Some((json_val, p.name.to_string(), p.ua.to_string(), prog.is_some()));
             }
         }
 
-        let (response, client_used, user_agent, allow_progressive) =
-            match chosen.or(fallback_unverified) {
-                Some(c) => c,
-                None => {
-                    let html = self
-                        .http
-                        .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
-                        .header("User-Agent", DESKTOP_UA)
-                        .header("Accept-Language", "en-US,en;q=0.9")
-                        .header("Cookie", YT_CONSENT_COOKIE)
-                        .send()
-                        .await?
-                        .error_for_status()?
-                        .text()
-                        .await?;
-                    let parsed = extract_embedded_json(&html, "var ytInitialPlayerResponse")
-                        .or_else(|| extract_embedded_json(&html, "ytInitialPlayerResponse"))
-                        .context("Failed to extract YouTube player JSON payload")?;
-                    (
-                        parsed,
-                        "WEB_FALLBACK".to_string(),
-                        DESKTOP_UA.to_string(),
-                        true,
-                    )
-                }
-            };
+        let (response, client_used, user_agent, allow_progressive) = match chosen.or(fallback) {
+            Some(c) => c,
+            None => {
+                let html = self
+                    .http
+                    .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+                    .header("User-Agent", DESKTOP_UA)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Cookie", YT_CONSENT_COOKIE)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                let parsed = extract_embedded_json(&html, "var ytInitialPlayerResponse")
+                    .or_else(|| extract_embedded_json(&html, "ytInitialPlayerResponse"))
+                    .context("Failed to extract YouTube player payload")?;
+                (parsed, "WEB_FALLBACK".to_string(), DESKTOP_UA.to_string(), true)
+            }
+        };
 
         let playability_status = response["playabilityStatus"]["status"]
             .as_str()
             .unwrap_or("UNKNOWN")
             .to_string();
-
         let hls_manifest_url = response["streamingData"]["hlsManifestUrl"]
             .as_str()
-            .map(|s| s.to_string());
-
+            .map(str::to_string);
         let playback_tracking_url = response["playbackTracking"]["videostatsPlaybackUrl"]
             ["baseUrl"]
             .as_str()
-            .map(|s| s.to_string());
+            .map(str::to_string);
 
         let details = &response["videoDetails"];
         let duration_secs = details["lengthSeconds"]
@@ -1244,7 +1047,6 @@ impl InnerTubeClient {
         let mut audio_tracks = Vec::new();
 
         for (is_progressive, key) in [(true, "formats"), (false, "adaptiveFormats")] {
-            // Skip progressive formats when live probing proved progressive returns HTTP 403 on this client
             if is_progressive && !allow_progressive {
                 continue;
             }
@@ -1258,7 +1060,7 @@ impl InnerTubeClient {
                         .unwrap_or("av01")
                         .trim_matches('"')
                         .to_string();
-                    let url_opt = f["url"].as_str().map(|s| s.to_string());
+                    let url_opt = f["url"].as_str().map(str::to_string);
 
                     if mime_type.starts_with("audio/mp4") {
                         if let Some(u) = &url_opt {
@@ -1309,18 +1111,13 @@ impl InnerTubeClient {
             }
         }
 
-        // Prioritize Original audio over regional auto-dubs and deduplicate by (language, label)
         audio_tracks.sort_by_key(|t| {
-            let orig_rank = if t.is_original { 0 } else { 1 };
-            let en_rank = if t.language.to_lowercase().starts_with("en") {
-                0
-            } else {
-                1
-            };
-            (orig_rank, en_rank)
+            (
+                if t.is_original { 0 } else { 1 },
+                if t.language.to_lowercase().starts_with("en") { 0 } else { 1 },
+            )
         });
 
-        // If HLS master playlist is present and adaptive audio tracks were empty, parse HLS tracks
         if audio_tracks.is_empty() {
             if let Some(hls_url) = &hls_manifest_url {
                 if let Ok(resp) = self
@@ -1331,21 +1128,7 @@ impl InnerTubeClient {
                     .await
                 {
                     if let Ok(m3u8) = resp.text().await {
-                        let parsed = HlsMasterManifest::parse(&m3u8);
-                        for t in parsed.audio_tracks {
-                            audio_tracks.push(AudioTrackOption {
-                                id: t.group_id,
-                                label: if t.name.is_empty() {
-                                    t.language.clone()
-                                } else {
-                                    t.name
-                                },
-                                language: t.language,
-                                is_original: t.is_original,
-                                content_length: None,
-                                url: t.uri,
-                            });
-                        }
+                        audio_tracks.extend(parse_hls_audio_tracks(&m3u8));
                     }
                 }
             }
@@ -1353,8 +1136,11 @@ impl InnerTubeClient {
 
         let mut seen_audio = HashSet::new();
         audio_tracks.retain(|t| {
-            let key = format!("{}::{}", t.language.to_lowercase(), t.label.to_lowercase());
-            seen_audio.insert(key)
+            seen_audio.insert(format!(
+                "{}::{}",
+                t.language.to_lowercase(),
+                t.label.to_lowercase()
+            ))
         });
 
         Ok(PlayerManifest {
@@ -1370,621 +1156,52 @@ impl InnerTubeClient {
     }
 }
 
-fn extract_json_string_field(html: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{field}\":\"");
-    let start = html.find(&needle)? + needle.len();
-    let rest = &html[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+fn first_stream_candidate(arr_val: &Value, is_video: bool) -> Option<(String, Option<u64>)> {
+    arr_val
+        .as_array()?
+        .iter()
+        .find(|f| {
+            let Some(mime) = f["mimeType"].as_str() else {
+                return false;
+            };
+            f["url"].as_str().is_some()
+                && if is_video {
+                    mime.contains("video/mp4") && mime.contains("avc1")
+                } else {
+                    mime.starts_with("audio/mp4")
+                }
+        })
+        .and_then(|f| {
+            Some((
+                f["url"].as_str()?.to_string(),
+                f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
+            ))
+        })
 }
 
-fn extract_embedded_json(html: &str, marker: &str) -> Option<Value> {
-    let idx = html.find(marker)?;
-    let after = &html[idx + marker.len()..];
-    let rel_start = after.find('{')?;
-    let slice = &after[rel_start..];
-
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (i, ch) in slice.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-        } else {
-            match ch {
-                '"' => in_string = true,
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return serde_json::from_str::<Value>(&slice[..=i]).ok();
-                    }
-                }
-                _ => {}
-            }
+fn collect_search_payload(
+    data: &Value,
+    filter: &str,
+    videos: &mut Vec<VideoMetadata>,
+    channels: &mut Vec<ChannelProfile>,
+    seen_videos: &mut HashSet<String>,
+    seen_channels: &mut HashSet<String>,
+) -> bool {
+    match filter {
+        "channels" => {
+            collect_channel_renderers(data, channels, seen_channels, 24);
+            !channels.is_empty()
         }
-    }
-    None
-}
-
-fn url_encode_query(input: &str) -> String {
-    use std::fmt::Write;
-    let mut out = String::with_capacity(input.len() * 3);
-    for b in input.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
+        "shorts" => {
+            collect_short_renderers(data, videos, seen_videos, 30);
+            if videos.is_empty() {
+                collect_video_renderers(data, videos, seen_videos, 24);
             }
-            b' ' => out.push('+'),
-            _ => {
-                let _ = write!(&mut out, "%{b:02X}");
-            }
+            !videos.is_empty()
         }
-    }
-    out
-}
-
-fn read_text(val: &Value) -> String {
-    if let Some(s) = val["simpleText"].as_str() {
-        return s.to_string();
-    }
-    if let Some(runs) = val["runs"].as_array() {
-        return runs
-            .iter()
-            .filter_map(|r| r["text"].as_str())
-            .collect::<String>();
-    }
-    String::new()
-}
-
-fn collect_video_renderers(
-    node: &Value,
-    out: &mut Vec<VideoMetadata>,
-    seen: &mut HashSet<String>,
-    limit: usize,
-) {
-    if out.len() >= limit {
-        return;
-    }
-    match node {
-        Value::Array(arr) => {
-            for item in arr {
-                collect_video_renderers(item, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
+        _ => {
+            collect_video_renderers(data, videos, seen_videos, 30);
+            videos.len() >= 8
         }
-        Value::Object(map) => {
-            for key in ["videoRenderer", "richItemRenderer", "compactVideoRenderer"] {
-                if let Some(candidate) = map.get(key) {
-                    let vr = if key == "richItemRenderer" {
-                        &candidate["content"]["videoRenderer"]
-                    } else {
-                        candidate
-                    };
-                    if let Some(id) = vr["videoId"].as_str() {
-                        if id.len() == 11 && seen.insert(id.to_string()) {
-                            let thumb = vr["thumbnail"]["thumbnails"]
-                                .as_array()
-                                .and_then(|a| a.last())
-                                .and_then(|t| t["url"].as_str())
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| {
-                                    format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
-                                });
-
-                            let owner = read_text(&vr["ownerText"]);
-                            let channel = if owner.is_empty() {
-                                read_text(&vr["longBylineText"])
-                            } else {
-                                owner
-                            };
-
-                            out.push(VideoMetadata {
-                                id: id.to_string(),
-                                title: read_text(&vr["title"]),
-                                channel,
-                                duration: read_text(&vr["lengthText"]),
-                                views: read_text(&vr["shortViewCountText"]),
-                                published: read_text(&vr["publishedTimeText"]),
-                                category: String::new(),
-                                thumbnail_url: thumb,
-                                description: String::new(),
-                            });
-                        }
-                    }
-                }
-            }
-            if let Some(lvm) = map.get("lockupViewModel") {
-                let content_type = lvm["contentType"].as_str().unwrap_or("");
-                if content_type.is_empty() || content_type == "LOCKUP_CONTENT_TYPE_VIDEO" {
-                    if let Some(id) = lvm["contentId"].as_str() {
-                        if id.len() == 11 && seen.insert(id.to_string()) {
-                            let meta = &lvm["metadata"]["lockupMetadataViewModel"];
-                            let title = meta["title"]["content"].as_str().unwrap_or("").to_string();
-                            if !title.is_empty() {
-                                let rows = &meta["metadata"]["contentMetadataViewModel"]["metadataRows"];
-                                let channel = rows[0]["metadataParts"][0]["text"]["content"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string();
-                                let views = rows[1]["metadataParts"][0]["text"]["content"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string();
-                                let published = rows[1]["metadataParts"][1]["text"]["content"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .to_string();
-                                let thumb = lvm["contentImage"]["thumbnailViewModel"]["image"]["sources"]
-                                    .as_array()
-                                    .and_then(|a| a.last())
-                                    .and_then(|s| s["url"].as_str())
-                                    .map(|s| s.to_string())
-                                    .unwrap_or_else(|| {
-                                        format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
-                                    });
-                                let duration = lvm["contentImage"]["thumbnailViewModel"]["overlays"]
-                                    .as_array()
-                                    .and_then(|ovs| {
-                                        ovs.iter().find_map(|ov| {
-                                            ov["thumbnailBottomOverlayViewModel"]["badges"][0]
-                                                ["thumbnailBadgeViewModel"]["text"]
-                                                .as_str()
-                                                .map(|s| s.to_string())
-                                        })
-                                    })
-                                    .unwrap_or_default();
-
-                                out.push(VideoMetadata {
-                                    id: id.to_string(),
-                                    title,
-                                    channel,
-                                    duration,
-                                    views,
-                                    published,
-                                    category: String::new(),
-                                    thumbnail_url: thumb,
-                                    description: String::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-            for value in map.values() {
-                collect_video_renderers(value, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn normalize_https_url(url: &str) -> String {
-    if url.starts_with("//") {
-        format!("https:{url}")
-    } else {
-        url.to_string()
-    }
-}
-
-fn find_channel_renderer<'a>(node: &'a Value) -> Option<&'a Value> {
-    match node {
-        Value::Object(map) => {
-            if let Some(ch) = map.get("channelRenderer") {
-                return Some(ch);
-            }
-            for v in map.values() {
-                if let Some(found) = find_channel_renderer(v) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                if let Some(found) = find_channel_renderer(item) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
-fn format_seconds(total: u64) -> String {
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
-
-pub fn format_compact_count(n: u64) -> String {
-    if n >= 1_000_000_000 {
-        format!("{:.1}B", (n as f64) / 1_000_000_000.0)
-    } else if n >= 1_000_000 {
-        format!("{:.1}M", (n as f64) / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}K", (n as f64) / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
-fn parse_compact_count(label: &str) -> u64 {
-    let cleaned = label.trim().replace(',', "").to_uppercase();
-    if cleaned.is_empty() {
-        return 0;
-    }
-    let (num_part, mult) = if let Some(s) = cleaned.strip_suffix('B') {
-        (s, 1_000_000_000.0)
-    } else if let Some(s) = cleaned.strip_suffix('M') {
-        (s, 1_000_000.0)
-    } else if let Some(s) = cleaned.strip_suffix('K') {
-        (s, 1_000.0)
-    } else {
-        (cleaned.as_str(), 1.0)
-    };
-    num_part
-        .trim()
-        .parse::<f64>()
-        .map(|v| (v * mult).max(0.0) as u64)
-        .unwrap_or(0)
-}
-
-fn find_like_button_title(node: &Value) -> Option<String> {
-    match node {
-        Value::Object(map) => {
-            if let Some(seg) = map.get("segmentedLikeDislikeButtonViewModel") {
-                if let Some(title) = seg["likeButtonViewModel"]["likeButtonViewModel"]
-                    ["toggleButtonViewModel"]["toggleButtonViewModel"]["defaultButtonViewModel"]
-                    ["buttonViewModel"]["title"]
-                    .as_str()
-                {
-                    if !title.is_empty() {
-                        return Some(title.to_string());
-                    }
-                }
-            }
-            for v in map.values() {
-                if let Some(found) = find_like_button_title(v) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => arr.iter().find_map(find_like_button_title),
-        _ => None,
-    }
-}
-
-fn find_comment_count_text(node: &Value) -> Option<String> {
-    match node {
-        Value::Object(map) => {
-            if let Some(hdr) = map.get("commentsEntryPointHeaderRenderer") {
-                let c = read_text(&hdr["commentCount"]);
-                if !c.is_empty() {
-                    return Some(c);
-                }
-            }
-            for v in map.values() {
-                if let Some(found) = find_comment_count_text(v) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => arr.iter().find_map(find_comment_count_text),
-        _ => None,
-    }
-}
-
-fn find_comments_continuation_token(node: &Value) -> Option<String> {
-    match node {
-        Value::Object(map) => {
-            let is_comments_section = map
-                .get("targetId")
-                .and_then(|v| v.as_str())
-                == Some("comments-section")
-                || map.get("sectionIdentifier").and_then(|v| v.as_str())
-                    == Some("comment-item-section");
-            if is_comments_section {
-                return find_first_token(node);
-            }
-            for v in map.values() {
-                if let Some(found) = find_comments_continuation_token(v) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => arr.iter().find_map(find_comments_continuation_token),
-        _ => None,
-    }
-}
-
-fn find_first_token(node: &Value) -> Option<String> {
-    match node {
-        Value::Object(map) => {
-            if let Some(cmd) = map.get("continuationCommand") {
-                if let Some(tok) = cmd["token"].as_str() {
-                    if !tok.is_empty() {
-                        return Some(tok.to_string());
-                    }
-                }
-            }
-            for v in map.values() {
-                if let Some(found) = find_first_token(v) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        Value::Array(arr) => arr.iter().find_map(find_first_token),
-        _ => None,
-    }
-}
-
-fn extract_comments_from_next(root: &Value, limit: usize) -> Vec<VideoComment> {
-    let mut out = Vec::new();
-    if let Some(mutations) = root["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array() {
-        for m in mutations {
-            if out.len() >= limit {
-                break;
-            }
-            let payload = &m["payload"]["commentEntityPayload"];
-            if !payload.is_object() {
-                continue;
-            }
-            let text = payload["properties"]["content"]["content"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if text.is_empty() {
-                continue;
-            }
-            let author = payload["author"]["displayName"]
-                .as_str()
-                .unwrap_or("YouTube User")
-                .to_string();
-            let published = payload["properties"]["publishedTime"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-            let likes = payload["toolbar"]["likeCountNotliked"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let avatar_url = payload["author"]["avatarThumbnailUrl"]
-                .as_str()
-                .map(normalize_https_url)
-                .unwrap_or_default();
-            let id = payload["properties"]["commentId"]
-                .as_str()
-                .unwrap_or("")
-                .to_string();
-
-            out.push(VideoComment {
-                id,
-                author,
-                text,
-                published,
-                likes,
-                avatar_url,
-            });
-        }
-    }
-    out
-}
-
-fn collect_channel_renderers(
-    node: &Value,
-    out: &mut Vec<ChannelProfile>,
-    seen: &mut HashSet<String>,
-    limit: usize,
-) {
-    if out.len() >= limit {
-        return;
-    }
-    match node {
-        Value::Array(arr) => {
-            for item in arr {
-                collect_channel_renderers(item, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Value::Object(map) => {
-            if let Some(ch) = map.get("channelRenderer") {
-                if let Some(id) = ch["channelId"].as_str() {
-                    if !id.is_empty() && seen.insert(id.to_string()) {
-                        let name = read_text(&ch["title"]);
-                        let sub_raw = read_text(&ch["subscriberCountText"]);
-                        let vid_raw = read_text(&ch["videoCountText"]);
-                        let (handle, subscribers) = if sub_raw.starts_with('@') {
-                            (sub_raw, vid_raw)
-                        } else {
-                            (String::new(), if !sub_raw.is_empty() { sub_raw } else { vid_raw })
-                        };
-                        let description = read_text(&ch["descriptionSnippet"]);
-                        let avatar_url = ch["thumbnail"]["thumbnails"]
-                            .as_array()
-                            .and_then(|a| a.last())
-                            .and_then(|t| t["url"].as_str())
-                            .map(normalize_https_url)
-                            .unwrap_or_default();
-
-                        if !name.is_empty() {
-                            out.push(ChannelProfile {
-                                id: id.to_string(),
-                                name,
-                                handle,
-                                subscribers,
-                                description,
-                                avatar_url,
-                                banner_url: String::new(),
-                            });
-                        }
-                    }
-                }
-            }
-            for v in map.values() {
-                collect_channel_renderers(v, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_short_renderers(
-    node: &Value,
-    out: &mut Vec<VideoMetadata>,
-    seen: &mut HashSet<String>,
-    limit: usize,
-) {
-    if out.len() >= limit {
-        return;
-    }
-    match node {
-        Value::Array(arr) => {
-            for item in arr {
-                collect_short_renderers(item, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Value::Object(map) => {
-            if let Some(s) = map.get("shortsLockupViewModel") {
-                let id = s["onTap"]["innertubeCommand"]["reelWatchEndpoint"]["videoId"]
-                    .as_str()
-                    .unwrap_or("");
-                if id.len() == 11 && seen.insert(id.to_string()) {
-                    let title = s["overlayMetadata"]["primaryText"]["content"]
-                        .as_str()
-                        .unwrap_or("YouTube Short")
-                        .to_string();
-                    let views = s["overlayMetadata"]["secondaryText"]["content"]
-                        .as_str()
-                        .or_else(|| {
-                            s["overlayMetadata"]["secondRow"]["metadataParts"][0]["text"]
-                                ["content"]
-                                .as_str()
-                        })
-                        .unwrap_or("")
-                        .to_string();
-                    let thumb = s["thumbnailViewModel"]["thumbnailViewModel"]["image"]["sources"]
-                        .as_array()
-                        .and_then(|a| a.last())
-                        .and_then(|src| src["url"].as_str())
-                        .map(normalize_https_url)
-                        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/oar2.jpg"));
-
-                    out.push(VideoMetadata {
-                        id: id.to_string(),
-                        title,
-                        channel: "YouTube Shorts".to_string(),
-                        duration: "Short".to_string(),
-                        views,
-                        published: "Short".to_string(),
-                        category: "Shorts".to_string(),
-                        thumbnail_url: thumb,
-                        description: String::new(),
-                    });
-                }
-            }
-            if let Some(r) = map.get("reelItemRenderer") {
-                if let Some(id) = r["videoId"].as_str() {
-                    if id.len() == 11 && seen.insert(id.to_string()) {
-                        let title = read_text(&r["headline"]);
-                        let views = read_text(&r["viewCountText"]);
-                        let thumb = r["thumbnail"]["thumbnails"]
-                            .as_array()
-                            .and_then(|a| a.last())
-                            .and_then(|t| t["url"].as_str())
-                            .map(normalize_https_url)
-                            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/oar2.jpg"));
-
-                        out.push(VideoMetadata {
-                            id: id.to_string(),
-                            title: if title.is_empty() {
-                                "YouTube Short".to_string()
-                            } else {
-                                title
-                            },
-                            channel: "YouTube Shorts".to_string(),
-                            duration: "Short".to_string(),
-                            views,
-                            published: "Short".to_string(),
-                            category: "Shorts".to_string(),
-                            thumbnail_url: thumb,
-                            description: String::new(),
-                        });
-                    }
-                }
-            }
-            for v in map.values() {
-                collect_short_renderers(v, out, seen, limit);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn parse_relative_age_minutes(published: &str) -> u64 {
-    let lower = published.to_lowercase();
-    let mut num: u64 = 0;
-    let mut found_digit = false;
-    for tok in lower.split_whitespace() {
-        if let Ok(n) = tok.parse::<u64>() {
-            num = n;
-            found_digit = true;
-            break;
-        }
-    }
-    if !found_digit {
-        return u64::MAX / 2;
-    }
-    if lower.contains("second") {
-        0
-    } else if lower.contains("minute") {
-        num
-    } else if lower.contains("hour") {
-        num.saturating_mul(60)
-    } else if lower.contains("day") {
-        num.saturating_mul(60 * 24)
-    } else if lower.contains("week") {
-        num.saturating_mul(60 * 24 * 7)
-    } else if lower.contains("month") {
-        num.saturating_mul(60 * 24 * 30)
-    } else if lower.contains("year") {
-        num.saturating_mul(60 * 24 * 365)
-    } else {
-        u64::MAX / 2
     }
 }
