@@ -121,12 +121,14 @@ component PlayerStage inherits Rectangle {
                     Rectangle {
                         y: (parent.height - self.height) / 2;
                         width: 100%;
-                        height: scrub-ta.has-hover ? 6px : 4px;
+                        height: scrub-ta.has-hover ? 6px : 5px;
                         border-radius: 3px;
                         background: #ffffff28;
                         animate height { duration: 140ms; easing: ease-out; }
 
                         Rectangle {
+                            x: 0px;
+                            y: 0px;
                             width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
                             height: 100%;
                             border-radius: 3px;

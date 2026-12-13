@@ -1,6 +1,7 @@
 pub mod audio;
 #[cfg(target_os = "windows")]
 pub mod mf_backend;
+pub mod mp4_demux;
 pub mod proxy;
 
 use std::path::Path;
@@ -77,6 +78,7 @@ impl VideoEngine {
             }
         }
 
+        let rt_handle = rt.handle().clone();
         rt.spawn(async move {
             let mut session = ActiveSession {
                 proxy_ids: Vec::new(),
@@ -112,7 +114,7 @@ impl VideoEngine {
                             continue;
                         };
 
-                        let proxied_video = if !audio_only {
+                        let (proxied_video, video_stream_ref) = if !audio_only {
                             if let Some(v_url) = video_url {
                                 let (pid, local_url) = p
                                     .register(
@@ -132,12 +134,12 @@ impl VideoEngine {
                                     )
                                     .await;
                                 session.proxy_ids.push(pid);
-                                Some(local_url)
+                                (Some(local_url), p.get_stream(pid))
                             } else {
-                                None
+                                (None, None)
                             }
                         } else {
-                            None
+                            (None, None)
                         };
 
                         let proxied_audio = if let Some(a_url) = audio_url {
@@ -176,7 +178,9 @@ impl VideoEngine {
                             });
                             session.mf = Some(mf_backend::spawn_mf_playback(
                                 proxied_video,
+                                video_stream_ref,
                                 proxied_audio,
+                                rt_handle.clone(),
                                 audio_only,
                                 muted,
                                 ui_weak.clone(),
@@ -188,7 +192,7 @@ impl VideoEngine {
 
                         #[cfg(not(target_os = "windows"))]
                         {
-                            let _ = (gen_id, proxied_video, proxied_audio);
+                            let _ = (gen_id, proxied_video, video_stream_ref, proxied_audio);
                             set_ui_playing(
                                 &ui_weak,
                                 false,
@@ -242,7 +246,9 @@ impl VideoEngine {
                             });
                             session.mf = Some(mf_backend::spawn_mf_playback(
                                 vid_src,
+                                None,
                                 aud_src,
+                                rt_handle.clone(),
                                 audio_only || is_audio_file,
                                 muted,
                                 ui_weak.clone(),

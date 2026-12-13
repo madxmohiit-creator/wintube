@@ -1,5 +1,6 @@
 #![cfg(target_os = "windows")]
 
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
@@ -8,23 +9,38 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Weak};
-use windows::core::{Interface, GUID, PCWSTR, PROPVARIANT};
+use windows::core::{IUnknown, Interface, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader,
-    MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
-    MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_NV12,
-    MFVideoFormat_RGB32, MFSTARTUP_FULL, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
-    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_STREAMTICK, MF_SOURCE_READER_ALL_STREAMS,
+    IMFTransform, MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFCreateSourceReaderFromURL, MFMediaType_Audio,
+    MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFVideoFormat_RGB32, MFSTARTUP_FULL, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_OUTPUT_DATA_BUFFER, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_STREAMTICK, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 
 use crate::player::audio::{adapt_pcm, open_wasapi_output};
+use crate::player::mp4_demux::{
+    FileByteSource, Mp4H264Demuxer, ProxyByteSource, RandomAccessSource,
+};
+use crate::player::proxy::RegisteredStream;
 use crate::{AppWindow, PipWindow};
+
+/// Built-in Microsoft H.264 Video Decoder MFT (`msmpeg2vdec.dll`, present on all Windows 10/11).
+const CLSID_CMSH264_DECODER_MFT: GUID = GUID::from_u128(0x62ce7e72_4c71_4d20_b15d_452831a87d9d);
+const HR_NEED_MORE_INPUT: i32 = 0xC00D_6D72u32 as i32;
+const HR_STREAM_CHANGE: i32 = 0xC00D_6D61u32 as i32;
+const HR_NOT_ACCEPTING: i32 = 0xC00D_36B5u32 as i32;
 
 #[link(name = "winmm")]
 extern "system" {
@@ -125,9 +141,6 @@ fn create_source_reader(url_or_path: &str, enable_video_processing: bool) -> Res
             .map_err(|e| anyhow!("MFCreateAttributes failed: {e}"))?;
         let attrs = attrs_opt.ok_or_else(|| anyhow!("MFCreateAttributes returned null"))?;
 
-        // Do NOT set MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS without a D3D11 device manager
-        // (causes unmapped black GPU surfaces on Windows 10/11), and do NOT set MF_LOW_LATENCY
-        // (breaks High-Profile H.264 B-frame reordering on 720p/1080p YouTube streams).
         if enable_video_processing {
             let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
         }
@@ -242,15 +255,26 @@ unsafe fn bgra_rows_to_rgba(
     out
 }
 
-/// BT.709 integer NV12 -> RGBA8 with automatic 16-row macroblock plane-height detection.
-fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
+/// BT.709 integer NV12 -> RGBA8 with exact macroblock plane-height alignment.
+fn nv12_to_rgba(
+    data: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    explicit_plane_h: Option<usize>,
+) -> SharedPixelBuffer<Rgba8Pixel> {
     let w = width as usize;
     let h = height as usize;
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     let dst = out.make_mut_bytes();
 
-    // Detect padded Y-plane height (e.g. 1088 for 1080p H.264) from exact buffer length
-    let plane_h = if stride > 0 {
+    let plane_h = if let Some(ph) = explicit_plane_h {
+        if ph >= h && stride > 0 && stride * ph + stride * (h / 2) <= data.len() {
+            ph
+        } else {
+            h
+        }
+    } else if stride > 0 {
         let inferred = (data.len() * 2) / (3 * stride);
         if inferred >= h && inferred <= h + 64 {
             inferred
@@ -261,11 +285,12 @@ fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPi
         h
     };
     let uv_base = stride * plane_h;
+    let uv_row_need = (w + 1) & !1;
 
     for y in 0..h {
         let y_off = y * stride;
         let uv_off = uv_base + (y / 2) * stride;
-        if y_off + w > data.len() || uv_off + (w & !1) > data.len() {
+        if y_off + w > data.len() || uv_off + uv_row_need > data.len() {
             break;
         }
         let dst_row = &mut dst[y * w * 4..(y + 1) * w * 4];
@@ -283,24 +308,6 @@ fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPi
         }
     }
     out
-}
-
-fn is_frame_pure_black(buf: &SharedPixelBuffer<Rgba8Pixel>) -> bool {
-    let bytes = buf.as_bytes();
-    let pixels = bytes.len() / 4;
-    if pixels < 4 {
-        return true;
-    }
-    let step = (pixels / 48).max(1);
-    let mut i = 0;
-    while i < pixels {
-        let o = i * 4;
-        if bytes[o] > 2 || bytes[o + 1] > 2 || bytes[o + 2] > 2 {
-            return false;
-        }
-        i += step;
-    }
-    true
 }
 
 fn sample_ambient_color(buf: &SharedPixelBuffer<Rgba8Pixel>) -> (u8, u8, u8) {
@@ -333,6 +340,7 @@ fn extract_video_frame(
     width: u32,
     height: u32,
     default_stride: i32,
+    explicit_plane_h: Option<usize>,
 ) -> Result<SharedPixelBuffer<Rgba8Pixel>> {
     unsafe {
         let buf: IMFMediaBuffer = sample.ConvertToContiguousBuffer()?;
@@ -382,7 +390,7 @@ fn extract_video_frame(
                 VideoPixelMode::Nv12 => {
                     let abs_stride = default_stride.unsigned_abs().max(width) as usize;
                     let slice = std::slice::from_raw_parts(ptr, cur_len as usize);
-                    Ok(nv12_to_rgba(slice, abs_stride, width, height))
+                    Ok(nv12_to_rgba(slice, abs_stride, width, height, explicit_plane_h))
                 }
             }
         };
@@ -402,10 +410,231 @@ fn set_ui_status(ui_weak: &Weak<AppWindow>, msg: &str) {
     });
 }
 
+fn update_ui_duration(
+    duration_shared: &Arc<Mutex<f64>>,
+    duration_known: &Arc<AtomicBool>,
+    ui_weak: &Weak<AppWindow>,
+    secs: f64,
+) {
+    if secs < 1.0 {
+        return;
+    }
+    *duration_shared.lock() = secs;
+    duration_known.store(true, Ordering::Release);
+    let dur_fmt = format!("{}:{:02}", (secs as u64) / 60, (secs as u64) % 60);
+    let ui_c = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(app) = ui_c.upgrade() {
+            app.set_duration_text(SharedString::from(dur_fmt.as_str()));
+        }
+    });
+}
+
+/// Native Windows H.264 MFT decoder (`CLSID_CMSH264DecoderMFT`) outputting CPU-readable NV12.
+struct MftH264Decoder {
+    mft: IMFTransform,
+    display_w: u32,
+    display_h: u32,
+    decoded_w: u32,
+    decoded_h: u32,
+    stride: i32,
+    mft_provides_samples: bool,
+    output_buf_size: u32,
+}
+
+impl MftH264Decoder {
+    fn new(width: u32, height: u32) -> Result<Self> {
+        unsafe {
+            let mft: IMFTransform = CoCreateInstance(
+                &CLSID_CMSH264_DECODER_MFT,
+                None::<&IUnknown>,
+                CLSCTX_INPROC_SERVER,
+            )
+            .map_err(|e| anyhow!("CoCreateInstance(CMSH264DecoderMFT) failed: {e}"))?;
+
+            let in_mt = MFCreateMediaType()?;
+            in_mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            in_mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            let packed_size = ((width as u64) << 32) | (height as u64);
+            let _ = in_mt.SetUINT64(&MF_MT_FRAME_SIZE, packed_size);
+            mft.SetInputType(0, &in_mt, 0)
+                .map_err(|e| anyhow!("MFT SetInputType(H264) failed: {e}"))?;
+
+            let mut dec = Self {
+                mft,
+                display_w: width,
+                display_h: height,
+                decoded_w: width,
+                decoded_h: height,
+                stride: width as i32,
+                mft_provides_samples: false,
+                output_buf_size: (width * height * 3) / 2,
+            };
+            dec.negotiate_nv12_output()?;
+            let _ = dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+            let _ = dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+            Ok(dec)
+        }
+    }
+
+    fn negotiate_nv12_output(&mut self) -> Result<()> {
+        unsafe {
+            let mut selected = false;
+            for idx in 0..32u32 {
+                let Ok(mt) = self.mft.GetOutputAvailableType(0, idx) else {
+                    break;
+                };
+                if let Ok(sub) = mt.GetGUID(&MF_MT_SUBTYPE) {
+                    if sub == MFVideoFormat_NV12 {
+                        self.mft
+                            .SetOutputType(0, &mt, 0)
+                            .map_err(|e| anyhow!("MFT SetOutputType(NV12) failed: {e}"))?;
+                        selected = true;
+                        break;
+                    }
+                }
+            }
+            if !selected {
+                let nv12 = MFCreateMediaType()?;
+                nv12.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                nv12.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                let packed = ((self.display_w as u64) << 32) | (self.display_h as u64);
+                let _ = nv12.SetUINT64(&MF_MT_FRAME_SIZE, packed);
+                self.mft
+                    .SetOutputType(0, &nv12, 0)
+                    .map_err(|e| anyhow!("MFT fallback SetOutputType(NV12) failed: {e}"))?;
+            }
+
+            if let Ok(cur) = self.mft.GetOutputCurrentType(0) {
+                if let Ok(fs) = cur.GetUINT64(&MF_MT_FRAME_SIZE) {
+                    let dw = (fs >> 32) as u32;
+                    let dh = (fs & 0xFFFF_FFFF) as u32;
+                    if dw > 0 && dh > 0 {
+                        self.decoded_w = dw;
+                        self.decoded_h = dh;
+                        if self.display_w == 0 || self.display_w > dw {
+                            self.display_w = dw;
+                        }
+                        if self.display_h == 0 || self.display_h > dh {
+                            self.display_h = dh;
+                        }
+                    }
+                }
+                self.stride = cur
+                    .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                    .map(|v| v as i32)
+                    .unwrap_or(self.decoded_w as i32);
+            }
+
+            let info = self.mft.GetOutputStreamInfo(0)?;
+            // 0x100 = MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, 0x200 = MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES
+            self.mft_provides_samples = (info.dwFlags & 0x300) != 0;
+            let min_nv12 = (self.decoded_w.max(self.display_w)
+                * self.decoded_h.max(self.display_h)
+                * 3)
+                / 2;
+            self.output_buf_size = info.cbSize.max(min_nv12).max(65_536);
+            Ok(())
+        }
+    }
+
+    fn flush(&self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+    }
+
+    fn drain_command(&self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        }
+    }
+
+    fn feed_sample(&mut self, annex_b: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<bool> {
+        unsafe {
+            let sample = MFCreateSample()?;
+            let buf = MFCreateMemoryBuffer(annex_b.len().max(1) as u32)?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            buf.Lock(&mut ptr, None, None)?;
+            if !ptr.is_null() && !annex_b.is_empty() {
+                std::ptr::copy_nonoverlapping(annex_b.as_ptr(), ptr, annex_b.len());
+            }
+            let _ = buf.Unlock();
+            buf.SetCurrentLength(annex_b.len() as u32)?;
+            sample.AddBuffer(&buf)?;
+            let _ = sample.SetSampleTime(pts_100ns);
+            let _ = sample.SetSampleDuration(dur_100ns);
+
+            match self.mft.ProcessInput(0, &sample, 0) {
+                Ok(()) => Ok(true),
+                Err(e) if e.code().0 == HR_NOT_ACCEPTING => Ok(false),
+                Err(e) => Err(anyhow!("MFT ProcessInput failed: {e}")),
+            }
+        }
+    }
+
+    fn pull_frame(&mut self) -> Result<Option<(SharedPixelBuffer<Rgba8Pixel>, u64)>> {
+        unsafe {
+            for _ in 0..4 {
+                let pre_sample = if self.mft_provides_samples {
+                    None
+                } else {
+                    let s = MFCreateSample()?;
+                    let b = MFCreateMemoryBuffer(self.output_buf_size)?;
+                    s.AddBuffer(&b)?;
+                    Some(s)
+                };
+
+                let mut out_bufs = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: ManuallyDrop::new(pre_sample),
+                    dwStatus: 0,
+                    pEvents: ManuallyDrop::new(None),
+                }];
+                let mut status: u32 = 0;
+                let res = self.mft.ProcessOutput(0, &mut out_bufs, &mut status);
+                let [out_buf] = out_bufs;
+                let returned_sample = ManuallyDrop::into_inner(out_buf.pSample);
+                let _returned_events = ManuallyDrop::into_inner(out_buf.pEvents);
+
+                match res {
+                    Ok(()) => {
+                        let Some(sample) = returned_sample else {
+                            return Ok(None);
+                        };
+                        let ts_100ns = sample.GetSampleTime().unwrap_or(0);
+                        let pts_ms = (ts_100ns.max(0) / 10_000) as u64;
+                        let rgba = extract_video_frame(
+                            &sample,
+                            VideoPixelMode::Nv12,
+                            self.display_w,
+                            self.display_h,
+                            self.stride,
+                            Some(self.decoded_h as usize),
+                        )?;
+                        return Ok(Some((rgba, pts_ms)));
+                    }
+                    Err(e) if e.code().0 == HR_STREAM_CHANGE => {
+                        self.negotiate_nv12_output()?;
+                        continue;
+                    }
+                    Err(e) if e.code().0 == HR_NEED_MORE_INPUT => {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(anyhow!("MFT ProcessOutput failed: {e}")),
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_mf_playback(
+pub(crate) fn spawn_mf_playback(
     video_source: Option<String>,
+    video_proxy_stream: Option<Arc<RegisteredStream>>,
     audio_source: Option<String>,
+    rt_handle: tokio::runtime::Handle,
     initial_audio_only: bool,
     initial_muted: bool,
     ui_weak: Weak<AppWindow>,
@@ -414,6 +643,7 @@ pub fn spawn_mf_playback(
     on_video_failed: Arc<dyn Fn(String) + Send + Sync + 'static>,
 ) -> MfSessionHandles {
     let duration_secs = Arc::new(Mutex::new(240.0f64));
+    let duration_known = Arc::new(AtomicBool::new(false));
     let position_ms = Arc::new(AtomicU64::new(0));
     let paused = Arc::new(AtomicBool::new(false));
     let muted = Arc::new(AtomicBool::new(initial_muted));
@@ -425,12 +655,14 @@ pub fn spawn_mf_playback(
 
     let audio_clock_ms = Arc::new(AtomicU64::new(0));
     let audio_clock_active = Arc::new(AtomicBool::new(false));
+    let video_frames_rendered = Arc::new(AtomicU64::new(0));
 
     let resolved_audio_src = audio_source.or_else(|| video_source.clone());
     let has_audio_stream = resolved_audio_src.is_some();
 
     if let Some(aud_src) = resolved_audio_src {
         let a_dur = duration_secs.clone();
+        let a_dur_known = duration_known.clone();
         let a_pos = position_ms.clone();
         let a_paused = paused.clone();
         let a_muted = muted.clone();
@@ -439,6 +671,7 @@ pub fn spawn_mf_playback(
         let a_seek = audio_seek_ms.clone();
         let a_clk = audio_clock_ms.clone();
         let a_clk_active = audio_clock_active.clone();
+        let a_vid_frames = video_frames_rendered.clone();
         let a_ui = ui_weak.clone();
         let has_video = video_source.is_some();
 
@@ -446,11 +679,13 @@ pub fn spawn_mf_playback(
             let _ = run_mf_audio_thread(
                 aud_src,
                 a_dur,
+                a_dur_known,
                 a_pos,
                 a_paused,
                 a_muted,
                 a_only,
                 has_video,
+                a_vid_frames,
                 a_stop,
                 a_seek,
                 a_clk,
@@ -470,6 +705,7 @@ pub fn spawn_mf_playback(
         let pres_audio_active = audio_clock_active.clone();
         let pres_pos = position_ms.clone();
         let pres_seek_gen = seek_gen.clone();
+        let pres_vid_frames = video_frames_rendered.clone();
         let pres_ui = ui_weak.clone();
 
         std::thread::spawn(move || {
@@ -510,7 +746,6 @@ pub fn spawn_mf_playback(
                 let anchor_pts = match base_pts {
                     Some(b) => b,
                     None => {
-                        // Brief A/V startup barrier so video frame 0 starts locked to WASAPI audio
                         if has_audio_stream && !pres_audio_active.load(Ordering::Acquire) {
                             let wait_start = Instant::now();
                             while !pres_audio_active.load(Ordering::Acquire)
@@ -558,7 +793,7 @@ pub fn spawn_mf_playback(
 
                     if frame.pts_ms <= now_ms {
                         if now_ms.saturating_sub(frame.pts_ms) > 130
-                            && consecutive_drops < 1
+                            && consecutive_drops < 2
                             && last_sec != u64::MAX
                         {
                             consecutive_drops += 1;
@@ -585,6 +820,7 @@ pub fn spawn_mf_playback(
 
                 consecutive_drops = 0;
                 pres_pos.store(frame.pts_ms, Ordering::Relaxed);
+                pres_vid_frames.fetch_add(1, Ordering::Relaxed);
 
                 let sec = frame.pts_ms / 1000;
                 let progress =
@@ -649,6 +885,7 @@ pub fn spawn_mf_playback(
         });
 
         let v_dur = duration_secs.clone();
+        let v_dur_known = duration_known.clone();
         let v_paused = paused.clone();
         let v_stop = stop.clone();
         let v_seek = video_seek_ms.clone();
@@ -658,7 +895,10 @@ pub fn spawn_mf_playback(
         std::thread::spawn(move || {
             if let Err(err) = run_mf_video_thread(
                 vid_src,
+                video_proxy_stream,
+                rt_handle,
                 v_dur,
+                v_dur_known,
                 v_paused,
                 v_stop.clone(),
                 v_seek,
@@ -689,7 +929,10 @@ pub fn spawn_mf_playback(
 #[allow(clippy::too_many_arguments)]
 fn run_mf_video_thread(
     url_or_path: String,
+    proxy_stream: Option<Arc<RegisteredStream>>,
+    rt_handle: tokio::runtime::Handle,
     duration_shared: Arc<Mutex<f64>>,
+    duration_known: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     pending_seek_ms: Arc<AtomicI64>,
@@ -699,37 +942,200 @@ fn run_mf_video_thread(
 ) -> Result<()> {
     let _guard = ComMfGuard::init()?;
 
-    // Start directly with native NV12 (bypasses buggy OEM MFVideoProcessorMFT black frames),
-    // falling back to RGB32 video-processing only if a codec declines NV12.
-    let (mut reader, mut mode) = match create_source_reader(&url_or_path, false)
+    // Primary path: direct pure-Rust MP4/DASH-fMP4 demuxer + native Windows H.264 MFT decoder.
+    // Bypasses MFNETSOURCE HTTP & Windows MPEG-4 File Source DASH ENDOFSTREAM bugs completely.
+    let direct_source: Option<Box<dyn RandomAccessSource>> = if let Some(stream) = proxy_stream {
+        Some(Box::new(ProxyByteSource::new(stream, rt_handle)))
+    } else if !url_or_path.starts_with("http://") && !url_or_path.starts_with("https://") {
+        FileByteSource::open(&url_or_path)
+            .ok()
+            .map(|f| Box::new(f) as Box<dyn RandomAccessSource>)
+    } else {
+        None
+    };
+
+    if let Some(src) = direct_source {
+        match run_direct_h264_mft_pipeline(
+            src,
+            &duration_shared,
+            &duration_known,
+            &paused,
+            &stop,
+            &pending_seek_ms,
+            &seek_gen,
+            &frame_tx,
+            &ui_weak,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(direct_err) => {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                // Fall back to IMFSourceReader only if direct H.264 MP4 path didn't apply
+                if let Err(sr_err) = run_source_reader_video_fallback(
+                    &url_or_path,
+                    &duration_shared,
+                    &duration_known,
+                    &paused,
+                    &stop,
+                    &pending_seek_ms,
+                    &seek_gen,
+                    &frame_tx,
+                    &ui_weak,
+                ) {
+                    return Err(anyhow!("{direct_err} | fallback: {sr_err}"));
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    run_source_reader_video_fallback(
+        &url_or_path,
+        &duration_shared,
+        &duration_known,
+        &paused,
+        &stop,
+        &pending_seek_ms,
+        &seek_gen,
+        &frame_tx,
+        &ui_weak,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_direct_h264_mft_pipeline(
+    source: Box<dyn RandomAccessSource>,
+    duration_shared: &Arc<Mutex<f64>>,
+    duration_known: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    pending_seek_ms: &Arc<AtomicI64>,
+    seek_gen: &Arc<AtomicU64>,
+    frame_tx: &std::sync::mpsc::SyncSender<MfReadyFrame>,
+    ui_weak: &Weak<AppWindow>,
+) -> Result<()> {
+    set_ui_status(ui_weak, "Reading MP4 stream headers...");
+    let mut demuxer = Mp4H264Demuxer::open(source)?;
+
+    set_ui_status(ui_weak, "Starting Windows H.264 decoder...");
+    let mut decoder = MftH264Decoder::new(demuxer.width, demuxer.height)?;
+
+    let total_secs = demuxer.duration_secs.max(1.0);
+    if total_secs > 1.5 {
+        update_ui_duration(duration_shared, duration_known, ui_weak, total_secs);
+    }
+
+    let mut frame_counter: u64 = 0;
+    let mut skip_until_ms: Option<u64> = None;
+
+    let mut emit_decoded = |rgba: SharedPixelBuffer<Rgba8Pixel>,
+                            pts_ms: u64,
+                            skip_ref: &mut Option<u64>,
+                            counter: &mut u64|
+     -> bool {
+        if let Some(floor) = *skip_ref {
+            if pts_ms < floor {
+                return true;
+            }
+            *skip_ref = None;
+        }
+        *counter += 1;
+        let ambient = (*counter % 8 == 1).then(|| sample_ambient_color(&rgba));
+        let cur_total_ms = (*duration_shared.lock()).max(1.0) * 1000.0;
+        frame_tx
+            .send(MfReadyFrame {
+                rgba,
+                pts_ms,
+                total_ms: cur_total_ms,
+                seek_gen: seek_gen.load(Ordering::Acquire),
+                ambient,
+            })
+            .is_ok()
+    };
+
+    while !stop.load(Ordering::Relaxed) {
+        let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
+        if req_seek >= 0 {
+            let target_ms = req_seek as u64;
+            let _ = demuxer.seek_to_ms(target_ms);
+            decoder.flush();
+            skip_until_ms = (target_ms > 200).then(|| target_ms.saturating_sub(80));
+        }
+
+        if paused.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(12));
+            continue;
+        }
+
+        let Some(sample) = demuxer.next_sample()? else {
+            decoder.drain_command();
+            while let Ok(Some((rgba, pts_ms))) = decoder.pull_frame() {
+                if !emit_decoded(rgba, pts_ms, &mut skip_until_ms, &mut frame_counter) {
+                    break;
+                }
+            }
+            break;
+        };
+
+        // Feed compressed Annex-B frame; if MFT queue is full, drain decoded frames first.
+        let mut accepted = decoder.feed_sample(&sample.annex_b, sample.pts_100ns, sample.dur_100ns)?;
+        if !accepted {
+            while let Some((rgba, pts_ms)) = decoder.pull_frame()? {
+                if !emit_decoded(rgba, pts_ms, &mut skip_until_ms, &mut frame_counter) {
+                    return Ok(());
+                }
+            }
+            accepted = decoder.feed_sample(&sample.annex_b, sample.pts_100ns, sample.dur_100ns)?;
+        }
+
+        if accepted {
+            while let Some((rgba, pts_ms)) = decoder.pull_frame()? {
+                if !emit_decoded(rgba, pts_ms, &mut skip_until_ms, &mut frame_counter) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    if frame_counter == 0 && !stop.load(Ordering::Relaxed) {
+        return Err(anyhow!("H.264 MFT decoded 0 frames"));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_source_reader_video_fallback(
+    url_or_path: &str,
+    duration_shared: &Arc<Mutex<f64>>,
+    duration_known: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    pending_seek_ms: &Arc<AtomicI64>,
+    seek_gen: &Arc<AtomicU64>,
+    frame_tx: &std::sync::mpsc::SyncSender<MfReadyFrame>,
+    ui_weak: &Weak<AppWindow>,
+) -> Result<()> {
+    let (reader, mode) = match create_source_reader(url_or_path, false)
         .and_then(|r| configure_video_output(&r, false).map(|m| (r, m)))
     {
         Ok(pair) => pair,
         Err(_) => {
-            let r = create_source_reader(&url_or_path, true)?;
+            let r = create_source_reader(url_or_path, true)?;
             let m = configure_video_output(&r, true)?;
             (r, m)
         }
     };
     let (mut width, mut height, mut stride) = query_video_geometry(&reader, mode)?;
 
-    let total_secs = query_reader_duration_secs(&reader).unwrap_or(240.0).max(1.0);
-    *duration_shared.lock() = total_secs;
-    let dur_fmt = format!("{}:{:02}", (total_secs as u64) / 60, (total_secs as u64) % 60);
-    let ui_dur = ui_weak;
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(app) = ui_dur.upgrade() {
-            app.set_duration_text(SharedString::from(dur_fmt.as_str()));
-        }
-    });
+    if let Some(dur) = query_reader_duration_secs(&reader) {
+        update_ui_duration(duration_shared, duration_known, ui_weak, dur);
+    }
 
-    let total_ms = total_secs * 1000.0;
     let video_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
     let mut frame_counter: u64 = 0;
     let mut skip_until_ms: Option<u64> = None;
     let mut consecutive_extract_errs: u32 = 0;
-    let mut black_streak: u32 = 0;
-    let mut swapped_pipeline = false;
 
     while !stop.load(Ordering::Relaxed) {
         let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
@@ -777,6 +1183,9 @@ fn run_mf_video_thread(
             }
         }
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
+            if frame_counter == 0 {
+                return Err(anyhow!("Source reader hit EOF before first video frame"));
+            }
             break;
         }
         if (flags & (MF_SOURCE_READERF_STREAMTICK.0 as u32)) != 0 {
@@ -792,7 +1201,7 @@ fn run_mf_video_thread(
             skip_until_ms = None;
         }
 
-        let rgba = match extract_video_frame(&sample, mode, width, height, stride) {
+        let rgba = match extract_video_frame(&sample, mode, width, height, stride, None) {
             Ok(buf) => {
                 consecutive_extract_errs = 0;
                 buf
@@ -806,46 +1215,15 @@ fn run_mf_video_thread(
             }
         };
 
-        // Self-heal if active pipeline emits 24 consecutive pure-black frames
-        if !swapped_pipeline {
-            if is_frame_pure_black(&rgba) {
-                black_streak += 1;
-                if black_streak >= 24 {
-                    swapped_pipeline = true;
-                    let alt_rgb = mode == VideoPixelMode::Nv12;
-                    if let Ok(alt_reader) = create_source_reader(&url_or_path, alt_rgb) {
-                        if let Ok(alt_mode) = configure_video_output(&alt_reader, alt_rgb) {
-                            if let Ok((w, h, s)) = query_video_geometry(&alt_reader, alt_mode) {
-                                let resume_100ns = (pts_ms as i64).saturating_mul(10_000);
-                                unsafe {
-                                    let _ = alt_reader.SetCurrentPosition(
-                                        &GUID::zeroed(),
-                                        &PROPVARIANT::from(resume_100ns),
-                                    );
-                                }
-                                reader = alt_reader;
-                                mode = alt_mode;
-                                width = w;
-                                height = h;
-                                stride = s;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            } else {
-                swapped_pipeline = true;
-            }
-        }
-
         frame_counter += 1;
         let ambient = (frame_counter % 8 == 1).then(|| sample_ambient_color(&rgba));
+        let cur_total_ms = (*duration_shared.lock()).max(1.0) * 1000.0;
 
         if frame_tx
             .send(MfReadyFrame {
                 rgba,
                 pts_ms,
-                total_ms,
+                total_ms: cur_total_ms,
                 seek_gen: seek_gen.load(Ordering::Acquire),
                 ambient,
             })
@@ -855,6 +1233,9 @@ fn run_mf_video_thread(
         }
     }
 
+    if frame_counter == 0 && !stop.load(Ordering::Relaxed) {
+        return Err(anyhow!("No video frames decoded"));
+    }
     Ok(())
 }
 
@@ -862,11 +1243,13 @@ fn run_mf_video_thread(
 fn run_mf_audio_thread(
     url_or_path: String,
     duration_shared: Arc<Mutex<f64>>,
+    duration_known: Arc<AtomicBool>,
     position_shared: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     audio_only: Arc<AtomicBool>,
     has_video: bool,
+    video_frames_rendered: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     pending_seek_ms: Arc<AtomicI64>,
     audio_clock_ms: Arc<AtomicU64>,
@@ -878,18 +1261,13 @@ fn run_mf_audio_thread(
     let reader = create_source_reader(&url_or_path, false)?;
     let (mut src_rate, mut src_channels) = configure_audio_output(&reader)?;
 
-    if !has_video {
-        if let Some(dur) = query_reader_duration_secs(&reader) {
-            *duration_shared.lock() = dur.max(1.0);
-            let dur_fmt = format!("{}:{:02}", (dur as u64) / 60, (dur as u64) % 60);
-            let ui_dur = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(app) = ui_dur.upgrade() {
-                    app.set_duration_text(SharedString::from(dur_fmt.as_str()));
-                    app.set_player_status(SharedString::from("Audio-only playback active"));
-                }
-            });
+    if let Some(dur) = query_reader_duration_secs(&reader) {
+        if !duration_known.load(Ordering::Acquire) {
+            update_ui_duration(&duration_shared, &duration_known, &ui_weak, dur);
         }
+    }
+    if !has_video {
+        set_ui_status(&ui_weak, "Audio-only playback active");
     }
 
     let sink = open_wasapi_output(
@@ -904,7 +1282,7 @@ fn run_mf_audio_thread(
     let mut pcm_scratch: Vec<f32> = Vec::with_capacity(8192);
     let mut adapted: Vec<f32> = Vec::with_capacity(8192);
     let mut skip_until_ms: Option<u64> = None;
-    let mut last_ui_sec: u64 = u64::MAX;
+    let mut last_ui_quarter: u64 = u64::MAX;
 
     while !stop.load(Ordering::Relaxed) {
         let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
@@ -920,6 +1298,7 @@ fn run_mf_audio_thread(
                 let _ = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target_100ns));
             }
             skip_until_ms = (target_ms > 200).then(|| target_ms.saturating_sub(40));
+            last_ui_quarter = u64::MAX;
         }
 
         if paused.load(Ordering::Relaxed) {
@@ -999,14 +1378,18 @@ fn run_mf_audio_thread(
             }
         }
 
-        if !has_video || audio_only.load(Ordering::Relaxed) {
+        // Always keep scrubber & elapsed timer live whenever audio-only OR video hasn't rendered yet
+        let video_driving_ui =
+            has_video && !audio_only.load(Ordering::Relaxed) && video_frames_rendered.load(Ordering::Relaxed) > 0;
+        if !video_driving_ui {
             let clk = audio_clock_ms.load(Ordering::Relaxed);
             position_shared.store(clk, Ordering::Relaxed);
-            let sec = clk / 1000;
-            if !has_video && sec != last_ui_sec {
-                last_ui_sec = sec;
+            let quarter = clk / 250;
+            if quarter != last_ui_quarter {
+                last_ui_quarter = quarter;
                 let total_secs = (*duration_shared.lock()).max(1.0);
                 let progress = (clk as f64 / (total_secs * 1000.0)).clamp(0.0, 1.0) as f32;
+                let sec = clk / 1000;
                 let ts = format!("{}:{:02}", sec / 60, sec % 60);
                 let ui_c = ui_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {

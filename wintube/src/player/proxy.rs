@@ -13,7 +13,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::innertube::client::InnerTubeClient;
 
-const BLOCK_SIZE: u64 = 1_048_576; // 1 MB aligned cache blocks
+pub(crate) const BLOCK_SIZE: u64 = 1_048_576; // 1 MB aligned cache blocks
 const MAX_CACHED_BLOCKS: usize = 28; // 28 MB RAM ring per active stream
 
 #[derive(Debug, Clone)]
@@ -82,7 +82,7 @@ impl BlockCache {
     }
 }
 
-struct RegisteredStream {
+pub(crate) struct RegisteredStream {
     upstream: Mutex<UpstreamState>,
     cache: Mutex<BlockCache>,
     in_flight: Mutex<HashMap<u64, Arc<AsyncMutex<()>>>>,
@@ -95,6 +95,22 @@ struct RegisteredStream {
 }
 
 impl RegisteredStream {
+    pub(crate) fn total_len(&self) -> Option<u64> {
+        self.upstream.lock().total_len
+    }
+
+    pub(crate) fn get_cached_block(&self, block_idx: u64) -> Option<Arc<Vec<u8>>> {
+        self.cache.lock().get(block_idx)
+    }
+
+    pub(crate) async fn read_block(self: &Arc<Self>, block_idx: u64) -> Result<Arc<Vec<u8>>> {
+        self.get_block(block_idx).await
+    }
+
+    pub(crate) fn trigger_prefetch(self: &Arc<Self>, block_idx: u64) {
+        self.prefetch_ahead(block_idx);
+    }
+
     fn snapshot_upstream(&self) -> (String, String, Option<u64>) {
         let g = self.upstream.lock();
         (g.url.clone(), g.user_agent.clone(), g.total_len)
@@ -106,7 +122,7 @@ impl RegisteredStream {
         }
     }
 
-    async fn ensure_total_len(&self) -> Option<u64> {
+    pub(crate) async fn ensure_total_len(&self) -> Option<u64> {
         let (url, ua, existing) = self.snapshot_upstream();
         if existing.filter(|&l| l > 0).is_some() {
             return existing;
@@ -424,6 +440,10 @@ impl LocalMediaProxy {
         (id, local_url)
     }
 
+    pub(crate) fn get_stream(&self, id: u64) -> Option<Arc<RegisteredStream>> {
+        self.streams.lock().get(&id).cloned()
+    }
+
     pub fn unregister(&self, id: u64) {
         self.streams.lock().remove(&id);
     }
@@ -505,7 +525,9 @@ async fn handle_connection(
     }
 
     let total_len_opt = reg.ensure_total_len().await;
-    let parsed_range = range_hdr.as_deref().and_then(parse_range_header);
+    let parsed_range = range_hdr
+        .as_deref()
+        .and_then(|h| parse_range_header(h, total_len_opt));
 
     if method.eq_ignore_ascii_case("HEAD") {
         let len_line = total_len_opt
@@ -636,14 +658,22 @@ async fn handle_connection(
     Ok(())
 }
 
-fn parse_range_header(val: &str) -> Option<(u64, Option<u64>)> {
+fn parse_range_header(val: &str, total_len: Option<u64>) -> Option<(u64, Option<u64>)> {
     let spec = val.trim().strip_prefix("bytes=")?;
     let (s_str, e_str) = spec.split(',').next()?.trim().split_once('-')?;
-    let start = s_str.trim().parse::<u64>().ok()?;
-    let end = if e_str.trim().is_empty() {
+    let s_trim = s_str.trim();
+    let e_trim = e_str.trim();
+    if s_trim.is_empty() {
+        let suffix = e_trim.parse::<u64>().ok()?;
+        let total = total_len.filter(|&t| t > 0)?;
+        let start = total.saturating_sub(suffix);
+        return Some((start, Some(total - 1)));
+    }
+    let start = s_trim.parse::<u64>().ok()?;
+    let end = if e_trim.is_empty() {
         None
     } else {
-        e_str.trim().parse::<u64>().ok()
+        e_trim.parse::<u64>().ok()
     };
     Some((start, end))
 }
