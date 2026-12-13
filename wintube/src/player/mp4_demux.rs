@@ -645,13 +645,20 @@ fn parse_video_trak(
         .map(parse_stss)
         .unwrap_or_default();
 
+    let ctts_offsets = find_child_box(stbl, b"ctts")
+        .and_then(|b| parse_ctts(b, sample_sizes.len()).ok())
+        .unwrap_or_default();
+
     let sample_offsets = compute_sample_offsets(&sample_sizes, &stsc_entries, &chunk_offsets)?;
     let mut samples = Vec::with_capacity(sample_sizes.len());
     let mut acc_ticks: u64 = 0;
 
     for (idx, (&size, &offset)) in sample_sizes.iter().zip(sample_offsets.iter()).enumerate() {
         let delta = *sample_deltas.get(idx).unwrap_or(&1) as u64;
-        let pts_ms = (acc_ticks * 1000) / (timescale.max(1) as u64);
+        let dts_ms = (acc_ticks * 1000) / (timescale.max(1) as u64);
+        let ctts = *ctts_offsets.get(idx).unwrap_or(&0) as i64;
+        let pts_ticks = (acc_ticks as i64 + ctts).max(0) as u64;
+        let pts_ms = (pts_ticks * 1000) / (timescale.max(1) as u64);
         let duration_ms = ((delta * 1000) / (timescale.max(1) as u64)).max(16);
         let sample_num = (idx + 1) as u32;
         let is_keyframe = keyframes.is_empty() || keyframes.binary_search(&sample_num).is_ok();
@@ -659,7 +666,7 @@ fn parse_video_trak(
         samples.push(VideoSample {
             offset,
             size,
-            dts_ms: pts_ms,
+            dts_ms,
             pts_ms,
             duration_ms,
             is_keyframe,
@@ -808,6 +815,36 @@ fn parse_stts(stts: &[u8], expected: usize) -> Result<Vec<u32>> {
         }
     }
     Ok(deltas)
+}
+
+fn parse_ctts(ctts: &[u8], expected: usize) -> Result<Vec<i32>> {
+    if ctts.len() < 8 {
+        return Err(anyhow!("Truncated ctts"));
+    }
+    let version = ctts[0];
+    let entry_count = u32::from_be_bytes([ctts[4], ctts[5], ctts[6], ctts[7]]) as usize;
+    let mut offsets = Vec::with_capacity(expected);
+    let mut pos = 8usize;
+    for _ in 0..entry_count {
+        if pos + 8 > ctts.len() {
+            break;
+        }
+        let sample_count = u32::from_be_bytes([ctts[pos], ctts[pos + 1], ctts[pos + 2], ctts[pos + 3]]);
+        let raw_offset = u32::from_be_bytes([ctts[pos + 4], ctts[pos + 5], ctts[pos + 6], ctts[pos + 7]]);
+        let signed_offset = if version == 1 {
+            raw_offset as i32
+        } else {
+            (raw_offset as i64).min(i32::MAX as i64) as i32
+        };
+        pos += 8;
+        for _ in 0..sample_count {
+            offsets.push(signed_offset);
+            if offsets.len() >= expected {
+                return Ok(offsets);
+            }
+        }
+    }
+    Ok(offsets)
 }
 
 fn parse_stsc(stsc: &[u8]) -> Result<Vec<(u32, u32)>> {

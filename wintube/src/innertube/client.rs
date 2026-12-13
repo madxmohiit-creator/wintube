@@ -43,18 +43,20 @@ struct InnerTubeSession {
 pub struct InnerTubeClient {
     http: Client,
     session: Arc<RwLock<Option<InnerTubeSession>>>,
+    client_visitors: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl InnerTubeClient {
     pub fn new() -> Result<Self> {
         let http = Client::builder()
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(14))
             .pool_max_idle_per_host(16)
             .tcp_nodelay(true)
             .build()?;
         Ok(Self {
             http,
             session: Arc::new(RwLock::new(None)),
+            client_visitors: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -818,18 +820,112 @@ impl InnerTubeClient {
         Ok((videos, channels))
     }
 
-    /// Resolves direct unscrambled video & audio streams without embedding or JS signatureCipher
-    /// deobfuscation via a verified native client waterfall: ANDROID_VR -> IOS -> VISIONOS.
-    /// Probes the first stream URL with a tiny byte range so HTTP 403 clients are automatically skipped.
-    pub async fn fetch_player(&self, video_id: &str) -> Result<PlayerManifest> {
-        let sess = self.ensure_session().await.ok();
-        let visitor_data = sess
-            .as_ref()
-            .map(|s| s.visitor_data.clone())
-            .unwrap_or_default();
+    /// Fetches & caches a client-matched visitorData token via /youtubei/v1/visitor_id
+    /// using that specific native client's identity (never leaks desktop WEB visitorData to mobile/VR).
+    async fn ensure_client_visitor_data(
+        &self,
+        cache_key: &str,
+        client_name: &str,
+        client_version: &str,
+        client_header: &str,
+        ua: &str,
+    ) -> String {
+        if let Some(existing) = self.client_visitors.read().await.get(cache_key).cloned() {
+            return existing;
+        }
+        let payload = json!({
+            "context": {
+                "client": {
+                    "clientName": client_name,
+                    "clientVersion": client_version,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let mut visitor = String::new();
+        if let Ok(resp) = self
+            .http
+            .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
+            .header("User-Agent", ua)
+            .header("X-YouTube-Client-Name", client_header)
+            .header("X-YouTube-Client-Version", client_version)
+            .json(&payload)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(vd) = v["responseContext"]["visitorData"].as_str() {
+                        visitor = vd.to_string();
+                    }
+                }
+            }
+        }
+        if !visitor.is_empty() {
+            self.client_visitors
+                .write()
+                .await
+                .insert(cache_key.to_string(), visitor.clone());
+        }
+        visitor
+    }
 
+    /// Probes a googlevideo stream URL at byte 0 AND (when large enough) mid-stream so
+    /// SABR/403-trapped clients are rejected before playback starts.
+    async fn probe_stream_live(&self, url: &str, ua: &str, content_len: Option<u64>) -> bool {
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let head_url = format!("{url}{sep}range=0-65535");
+        let head_ok = match self
+            .http
+            .get(&head_url)
+            .header("User-Agent", ua)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
+            Ok(r) => r.status().is_success() || r.status().as_u16() == 206,
+            Err(_) => false,
+        };
+        if !head_ok {
+            return false;
+        }
+
+        // Secondary mid-stream probe catches clients that allow byte 0 but return HTTP 403 on seek
+        if content_len.unwrap_or(0) > 2_500_000 {
+            let mid_url = format!("{url}{sep}range=1048576-1114111");
+            return match self
+                .http
+                .get(&mid_url)
+                .header("User-Agent", ua)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                Ok(r) => r.status().is_success() || r.status().as_u16() == 206,
+                Err(_) => false,
+            };
+        }
+
+        true
+    }
+
+    /// Resolves direct unscrambled video & audio streams using a verified native client waterfall
+    /// with client-matched visitorData and live 2-point HTTP 403 probing.
+    pub async fn fetch_player(&self, video_id: &str) -> Result<PlayerManifest> {
+        self.fetch_player_excluding(video_id, &[]).await
+    }
+
+    /// Same as `fetch_player`, but skips any clients listed in `exclude_clients` so the
+    /// loopback media proxy can transparently rotate away from any client that returns HTTP 403 at runtime.
+    pub async fn fetch_player_excluding(
+        &self,
+        video_id: &str,
+        exclude_clients: &[String],
+    ) -> Result<PlayerManifest> {
         struct NativeProfile<'a> {
             name: &'a str,
+            api_client_name: &'a str,
             client_header: &'a str,
             version: &'a str,
             ua: &'a str,
@@ -838,7 +934,25 @@ impl InnerTubeClient {
 
         let profiles = [
             NativeProfile {
+                name: "IOS",
+                api_client_name: "IOS",
+                client_header: "5",
+                version: "20.10.4",
+                ua: IOS_UA,
+                client_json: json!({
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": "en",
+                    "gl": "US"
+                }),
+            },
+            NativeProfile {
                 name: "ANDROID_VR",
+                api_client_name: "ANDROID_VR",
                 client_header: "28",
                 version: "1.60.19",
                 ua: ANDROID_VR_UA,
@@ -851,12 +965,12 @@ impl InnerTubeClient {
                     "osName": "Android",
                     "osVersion": "12L",
                     "hl": "en",
-                    "gl": "US",
-                    "visitorData": visitor_data
+                    "gl": "US"
                 }),
             },
             NativeProfile {
                 name: "ANDROID",
+                api_client_name: "ANDROID",
                 client_header: "3",
                 version: "20.10.38",
                 ua: ANDROID_UA,
@@ -867,29 +981,12 @@ impl InnerTubeClient {
                     "osName": "Android",
                     "osVersion": "14",
                     "hl": "en",
-                    "gl": "US",
-                    "visitorData": visitor_data
-                }),
-            },
-            NativeProfile {
-                name: "IOS",
-                client_header: "5",
-                version: "20.10.4",
-                ua: IOS_UA,
-                client_json: json!({
-                    "clientName": "IOS",
-                    "clientVersion": "20.10.4",
-                    "deviceMake": "Apple",
-                    "deviceModel": "iPhone16,2",
-                    "osName": "iPhone",
-                    "osVersion": "18.3.2.22D82",
-                    "hl": "en",
-                    "gl": "US",
-                    "visitorData": visitor_data
+                    "gl": "US"
                 }),
             },
             NativeProfile {
                 name: "VISIONOS",
+                api_client_name: "VISIONOS",
                 client_header: "101",
                 version: "1.02",
                 ua: VISIONOS_UA,
@@ -901,12 +998,12 @@ impl InnerTubeClient {
                     "osName": "visionOS",
                     "osVersion": "2.0",
                     "hl": "en",
-                    "gl": "US",
-                    "visitorData": visitor_data
+                    "gl": "US"
                 }),
             },
             NativeProfile {
                 name: "ANDROID_VR_FALLBACK",
+                api_client_name: "ANDROID_VR",
                 client_header: "28",
                 version: "1.65.10",
                 ua: ANDROID_VR_FALLBACK_UA,
@@ -919,147 +1016,197 @@ impl InnerTubeClient {
                     "osName": "Android",
                     "osVersion": "12L",
                     "hl": "en",
-                    "gl": "US",
-                    "visitorData": visitor_data
+                    "gl": "US"
                 }),
             },
         ];
 
-        let mut chosen: Option<(Value, String, String)> = None;
-        let mut fallback_unverified: Option<(Value, String, String)> = None;
+        // Tuple: (json_payload, client_name, user_agent, allow_progressive)
+        let mut chosen: Option<(Value, String, String, bool)> = None;
+        let mut fallback_unverified: Option<(Value, String, String, bool)> = None;
 
         for profile in &profiles {
+            if exclude_clients
+                .iter()
+                .any(|ex| ex.eq_ignore_ascii_case(profile.name))
+            {
+                continue;
+            }
+
+            let visitor_data = self
+                .ensure_client_visitor_data(
+                    profile.name,
+                    profile.api_client_name,
+                    profile.version,
+                    profile.client_header,
+                    profile.ua,
+                )
+                .await;
+
+            let mut client_ctx = profile.client_json.clone();
+            if !visitor_data.is_empty() {
+                client_ctx["visitorData"] = Value::String(visitor_data.clone());
+            }
+
             let payload = json!({
                 "context": {
-                    "client": profile.client_json
+                    "client": client_ctx
                 },
                 "videoId": video_id,
                 "contentCheckOk": true,
                 "racyCheckOk": true
             });
 
+            // Never send desktop Origin: https://www.youtube.com to native mobile/VR clients!
             let mut req = self
                 .http
                 .post(format!("{YOUTUBE_ORIGIN}/youtubei/v1/player?prettyPrint=false"))
                 .header("X-YouTube-Client-Name", profile.client_header)
                 .header("X-YouTube-Client-Version", profile.version)
                 .header("User-Agent", profile.ua)
-                .header("Origin", YOUTUBE_ORIGIN)
                 .json(&payload);
 
             if !visitor_data.is_empty() {
                 req = req.header("X-Goog-Visitor-Id", &visitor_data);
             }
 
-            if let Ok(resp) = req.send().await {
-                if resp.status().is_success() {
-                    if let Ok(json_val) = resp.json::<Value>().await {
-                        let status = json_val["playabilityStatus"]["status"]
+            let Ok(resp) = req.send().await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(json_val) = resp.json::<Value>().await else {
+                continue;
+            };
+
+            let status = json_val["playabilityStatus"]["status"]
+                .as_str()
+                .unwrap_or("");
+            if status != "OK" {
+                continue;
+            }
+
+            let prog_candidate = json_val["streamingData"]["formats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| {
+                    f["url"].as_str().is_some()
+                        && f["mimeType"]
                             .as_str()
-                            .unwrap_or("");
-                        if status != "OK" {
-                            continue;
-                        }
+                            .map(|m| m.contains("video/mp4") && m.contains("avc1"))
+                            .unwrap_or(false)
+                })
+                .and_then(|f| {
+                    Some((
+                        f["url"].as_str()?.to_string(),
+                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
+                    ))
+                });
 
-                        // Probe the progressive H.264 MP4 stream FIRST if present (some newer clients
-                        // return HTTP 200 on adaptive but HTTP 403 on progressive itag=18), otherwise
-                        // probe the adaptive H.264 MP4 stream (e.g. for IOS which has no progressive).
-                        let prog_probe = json_val["streamingData"]["formats"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .find(|f| {
-                                f["url"].as_str().is_some()
-                                    && f["mimeType"]
-                                        .as_str()
-                                        .map(|m| m.contains("video/mp4") && m.contains("avc1"))
-                                        .unwrap_or(false)
-                            })
-                            .and_then(|f| f["url"].as_str().map(str::to_string));
+            let adap_candidate = json_val["streamingData"]["adaptiveFormats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| {
+                    f["url"].as_str().is_some()
+                        && f["mimeType"]
+                            .as_str()
+                            .map(|m| m.contains("video/mp4") && m.contains("avc1"))
+                            .unwrap_or(false)
+                })
+                .and_then(|f| {
+                    Some((
+                        f["url"].as_str()?.to_string(),
+                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
+                    ))
+                });
 
-                        let adap_probe = json_val["streamingData"]["adaptiveFormats"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .find(|f| {
-                                f["url"].as_str().is_some()
-                                    && f["mimeType"]
-                                        .as_str()
-                                        .map(|m| m.contains("video/mp4") && m.contains("avc1"))
-                                        .unwrap_or(false)
-                            })
-                            .and_then(|f| f["url"].as_str().map(str::to_string));
+            let aud_candidate = json_val["streamingData"]["adaptiveFormats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| {
+                    f["url"].as_str().is_some()
+                        && f["mimeType"]
+                            .as_str()
+                            .map(|m| m.starts_with("audio/mp4"))
+                            .unwrap_or(false)
+                })
+                .and_then(|f| {
+                    Some((
+                        f["url"].as_str()?.to_string(),
+                        f["contentLength"].as_str().and_then(|s| s.parse::<u64>().ok()),
+                    ))
+                });
 
-                        let fallback_probe = ["formats", "adaptiveFormats"]
-                            .iter()
-                            .filter_map(|k| json_val["streamingData"][k].as_array())
-                            .flatten()
-                            .find(|f| f["url"].as_str().is_some())
-                            .and_then(|f| f["url"].as_str().map(str::to_string));
-
-                        let probe_url = prog_probe.or(adap_probe).or(fallback_probe);
-
-                        if let Some(url_to_probe) = probe_url {
-                            let sep = if url_to_probe.contains('?') { '&' } else { '?' };
-                            let ranged_probe = format!("{url_to_probe}{sep}range=0-1023");
-                            let reachable = self
-                                .http
-                                .get(&ranged_probe)
-                                .header("User-Agent", profile.ua)
-                                .timeout(Duration::from_secs(6))
-                                .send()
-                                .await
-                                .map(|r| r.status().is_success() || r.status().as_u16() == 206)
-                                .unwrap_or(false);
-
-                            if reachable {
-                                chosen = Some((
-                                    json_val,
-                                    profile.name.to_string(),
-                                    profile.ua.to_string(),
-                                ));
-                                break;
-                            } else if fallback_unverified.is_none() {
-                                fallback_unverified = Some((
-                                    json_val,
-                                    profile.name.to_string(),
-                                    profile.ua.to_string(),
-                                ));
-                            }
-                        } else if json_val["streamingData"]["hlsManifestUrl"].as_str().is_some()
-                            && fallback_unverified.is_none()
-                        {
-                            fallback_unverified = Some((
-                                json_val,
-                                profile.name.to_string(),
-                                profile.ua.to_string(),
-                            ));
-                        }
-                    }
+            // Verify adaptive H.264 + audio (preferred for HD + Media Foundation GPU decode)
+            let adap_ok = match (&adap_candidate, &aud_candidate) {
+                (Some((vu, vl)), Some((au, al))) => {
+                    let (v_ok, a_ok) = tokio::join!(
+                        self.probe_stream_live(vu, profile.ua, *vl),
+                        self.probe_stream_live(au, profile.ua, *al),
+                    );
+                    v_ok && a_ok
                 }
+                (Some((vu, vl)), None) => self.probe_stream_live(vu, profile.ua, *vl).await,
+                _ => false,
+            };
+
+            let prog_ok = match &prog_candidate {
+                Some((pu, pl)) => self.probe_stream_live(pu, profile.ua, *pl).await,
+                None => false,
+            };
+
+            if adap_ok || prog_ok {
+                chosen = Some((
+                    json_val,
+                    profile.name.to_string(),
+                    profile.ua.to_string(),
+                    prog_ok,
+                ));
+                break;
+            } else if (adap_candidate.is_some()
+                || prog_candidate.is_some()
+                || json_val["streamingData"]["hlsManifestUrl"].as_str().is_some())
+                && fallback_unverified.is_none()
+            {
+                fallback_unverified = Some((
+                    json_val,
+                    profile.name.to_string(),
+                    profile.ua.to_string(),
+                    prog_candidate.is_some(),
+                ));
             }
         }
 
-        let (response, client_used, user_agent) = match chosen.or(fallback_unverified) {
-            Some(c) => c,
-            None => {
-                let html = self
-                    .http
-                    .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
-                    .header("User-Agent", DESKTOP_UA)
-                    .header("Accept-Language", "en-US,en;q=0.9")
-                    .header("Cookie", YT_CONSENT_COOKIE)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .text()
-                    .await?;
-                let parsed = extract_embedded_json(&html, "var ytInitialPlayerResponse")
-                    .or_else(|| extract_embedded_json(&html, "ytInitialPlayerResponse"))
-                    .context("Failed to extract YouTube player JSON payload")?;
-                (parsed, "WEB_FALLBACK".to_string(), DESKTOP_UA.to_string())
-            }
-        };
+        let (response, client_used, user_agent, allow_progressive) =
+            match chosen.or(fallback_unverified) {
+                Some(c) => c,
+                None => {
+                    let html = self
+                        .http
+                        .get(format!("{YOUTUBE_ORIGIN}/watch?v={video_id}"))
+                        .header("User-Agent", DESKTOP_UA)
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Cookie", YT_CONSENT_COOKIE)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .text()
+                        .await?;
+                    let parsed = extract_embedded_json(&html, "var ytInitialPlayerResponse")
+                        .or_else(|| extract_embedded_json(&html, "ytInitialPlayerResponse"))
+                        .context("Failed to extract YouTube player JSON payload")?;
+                    (
+                        parsed,
+                        "WEB_FALLBACK".to_string(),
+                        DESKTOP_UA.to_string(),
+                        true,
+                    )
+                }
+            };
 
         let playability_status = response["playabilityStatus"]["status"]
             .as_str()
@@ -1097,6 +1244,10 @@ impl InnerTubeClient {
         let mut audio_tracks = Vec::new();
 
         for (is_progressive, key) in [(true, "formats"), (false, "adaptiveFormats")] {
+            // Skip progressive formats when live probing proved progressive returns HTTP 403 on this client
+            if is_progressive && !allow_progressive {
+                continue;
+            }
             if let Some(arr) = response["streamingData"][key].as_array() {
                 for f in arr {
                     let mime_raw = f["mimeType"].as_str().unwrap_or("video/mp4");

@@ -59,6 +59,7 @@ fn main() -> Result<()> {
 
     let player_tx = VideoEngine::spawn(
         rt.clone(),
+        innertube.clone(),
         ui_weak.clone(),
         pip_weak.clone(),
         pip_open.clone(),
@@ -253,6 +254,10 @@ fn main() -> Result<()> {
                             audio_len: None,
                             user_agent: String::new(),
                             title: dl.title.clone(),
+                            video_id: None,
+                            target_itag: 0,
+                            target_height: 720,
+                            client_used: None,
                         });
 
                         let dl_title = dl.title.clone();
@@ -300,43 +305,48 @@ fn main() -> Result<()> {
                     }
                 };
 
-                // Prefer muxed progressive MP4 (H.264 + AAC in one stream — instant start & zero A/V drift),
-                // then fall back to adaptive H.264 MP4 (~480p/720p) + Original AAC audio.
-                let chosen_video = player_info
-                    .formats
-                    .iter()
-                    .find(|f| {
+                // With Windows Media Foundation GPU hardware decode, prefer crisp 720p H.264 adaptive
+                // MP4 + Original AAC audio (avoids 360p progressive itag=18 throttling/403s and looks razor sharp),
+                // falling back cleanly to progressive MP4 if no adaptive track is available.
+                let has_audio_track = !player_info.audio_tracks.is_empty();
+                let chosen_video = if has_audio_track {
+                    player_info
+                        .formats
+                        .iter()
+                        .filter(|f| {
+                            f.url.is_some()
+                                && !f.is_progressive
+                                && f.mime_type.contains("video/mp4")
+                                && f.codecs.contains("avc1")
+                        })
+                        .min_by_key(|f| {
+                            let h = f.height.unwrap_or(720) as i32;
+                            (h - 720).unsigned_abs()
+                        })
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    player_info.formats.iter().find(|f| {
                         f.url.is_some()
                             && f.is_progressive
                             && f.mime_type.contains("video/mp4")
                             && f.codecs.contains("avc1")
                     })
-                    .or_else(|| {
-                        player_info
-                            .formats
-                            .iter()
-                            .filter(|f| {
-                                f.url.is_some()
-                                    && f.mime_type.contains("video/mp4")
-                                    && f.codecs.contains("avc1")
-                            })
-                            .min_by_key(|f| {
-                                let h = f.height.unwrap_or(480) as i32;
-                                (h - 480).unsigned_abs()
-                            })
-                    })
-                    .or_else(|| {
-                        player_info
-                            .formats
-                            .iter()
-                            .find(|f| f.url.is_some() && f.mime_type.contains("video/mp4"))
-                    });
+                })
+                .or_else(|| {
+                    player_info
+                        .formats
+                        .iter()
+                        .find(|f| f.url.is_some() && f.mime_type.contains("video/mp4"))
+                });
 
                 let chosen_video_is_progressive =
                     chosen_video.map(|f| f.is_progressive).unwrap_or(false);
                 let chosen_video_url = chosen_video.and_then(|f| f.url.clone());
                 let chosen_video_len = chosen_video.and_then(|f| f.content_length);
                 let chosen_itag = chosen_video.map(|f| f.itag as i32).unwrap_or(0);
+                let chosen_height = chosen_video.and_then(|f| f.height).unwrap_or(720);
                 let chosen_quality_label = chosen_video
                     .map(|f| f.quality_label.clone())
                     .unwrap_or_else(|| "HD MP4".to_string());
@@ -428,6 +438,10 @@ fn main() -> Result<()> {
                         audio_len: chosen_audio_len,
                         user_agent: player_info.user_agent.clone(),
                         title: cached_meta.title.clone(),
+                        video_id: Some(vid.clone()),
+                        target_itag: chosen_itag.max(0) as u32,
+                        target_height: chosen_height,
+                        client_used: Some(player_info.client_used.clone()),
                     });
                 } else {
                     let ui_err = ui_handle.clone();
@@ -757,6 +771,10 @@ fn main() -> Result<()> {
                                     audio_len,
                                     user_agent: manifest.user_agent.clone(),
                                     title: app.get_current_video().title.to_string(),
+                                    video_id: Some(vid.clone()),
+                                    target_itag: fmt.itag,
+                                    target_height: fmt.height.unwrap_or(720),
+                                    client_used: Some(manifest.client_used.clone()),
                                 });
                             }
                         }
@@ -800,6 +818,10 @@ fn main() -> Result<()> {
                                 audio_len: track.content_length,
                                 user_agent: manifest.user_agent.clone(),
                                 title: app.get_current_video().title.to_string(),
+                                video_id: Some(vid.clone()),
+                                target_itag: app.get_selected_itag().max(0) as u32,
+                                target_height: 720,
+                                client_used: Some(manifest.client_used.clone()),
                             });
                         }
                     }

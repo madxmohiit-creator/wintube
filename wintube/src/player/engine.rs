@@ -12,8 +12,12 @@ use symphonia::core::io::MediaSource;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedSender};
 
+use crate::innertube::client::InnerTubeClient;
 use crate::player::audio::spawn_audio_thread;
+#[cfg(target_os = "windows")]
+use crate::player::mf_backend::{spawn_mf_playback, MfSessionHandles};
 use crate::player::mp4_demux::Mp4VideoTrack;
+use crate::player::proxy::{LocalMediaProxy, ProxyStreamSpec, StreamKind};
 use crate::player::yuv::{i420_to_rgba8_buffer, sample_ambient_rgb};
 use crate::{AppWindow, PipWindow};
 
@@ -56,6 +60,20 @@ pub enum PlayerCommand {
         audio_len: Option<u64>,
         user_agent: String,
         title: String,
+        video_id: Option<String>,
+        target_itag: u32,
+        target_height: u32,
+        client_used: Option<String>,
+    },
+    #[cfg(target_os = "windows")]
+    FallbackSoftware {
+        session_id: u64,
+        video_url: Option<String>,
+        audio_url: Option<String>,
+        video_len: Option<u64>,
+        audio_len: Option<u64>,
+        user_agent: String,
+        reason: String,
     },
     Stop,
     TogglePlayPause,
@@ -82,10 +100,7 @@ struct GrowingInner {
     jump_gen: u64,
 }
 
-/// Thread-safe seekable streaming byte buffer:
-/// - Streams continuously from byte 0 into `data` (fast initial start, keeps `moov` always resident)
-/// - Supports instant HTTP byte-range jumps (`request_jump`) into a sparse `JumpWindow`
-///   so seeking to minute 17:05 of a 34-minute video starts in <0.5s instead of downloading 60 MB.
+/// Thread-safe seekable streaming byte buffer (used by the pure-Rust software fallback path).
 pub struct GrowingMediaBuffer {
     inner: Mutex<GrowingInner>,
     cv: Condvar,
@@ -193,16 +208,13 @@ impl GrowingMediaBuffer {
         self.inner.lock().map(|g| g.eof || g.failed).unwrap_or(true)
     }
 
-    /// Requests an instant sparse HTTP byte-range fetch at `offset` if that offset is far past `data`.
     pub fn ensure_offset_accessible(&self, offset: u64) {
         let mut to_send: Option<(u64, u64)> = None;
         if let Ok(mut g) = self.inner.lock() {
             let head_len = g.data.len() as u64;
-            // Already buffered or arriving imminently in head stream
             if offset <= head_len.saturating_add(512 * 1024) || g.eof {
                 return;
             }
-            // Already buffered inside active/finished jump window, or arriving imminently in it
             if let Some(jw) = &g.jump {
                 let jend = jw.start.saturating_add(jw.data.len() as u64);
                 if offset >= jw.start
@@ -211,7 +223,6 @@ impl GrowingMediaBuffer {
                     return;
                 }
             }
-            // Start 128 KB earlier so nearby muxed audio & video chunks share one single jump stream
             let aligned_start = offset.saturating_sub(128 * 1024).max(head_len);
             g.jump_gen = g.jump_gen.wrapping_add(1);
             let gen_id = g.jump_gen;
@@ -257,8 +268,6 @@ impl GrowingMediaBuffer {
         self.inner.lock().ok().map(|g| f(&g.data))
     }
 
-    /// Reads an exact `[offset .. offset + size]` slice from either the continuous head buffer
-    /// or an active sparse jump window, triggering an instant HTTP range jump if needed.
     pub fn read_exact_slice(
         &self,
         offset: usize,
@@ -315,7 +324,6 @@ impl GrowingMediaBuffer {
     }
 }
 
-/// `Read + Seek + MediaSource` adapter over `GrowingMediaBuffer` for streaming & instant-seek Symphonia AAC audio.
 pub struct GrowingMediaReader {
     buf: Arc<GrowingMediaBuffer>,
     pos: u64,
@@ -414,59 +422,101 @@ impl MediaSource for GrowingMediaReader {
     }
 }
 
-struct ActiveSession {
-    video_buf: Option<Arc<GrowingMediaBuffer>>,
-    audio_buf: Arc<GrowingMediaBuffer>,
-    duration_secs: Arc<Mutex<f64>>,
-    position_ms: Arc<AtomicU64>,
-    paused: Arc<AtomicBool>,
-    muted: Arc<AtomicBool>,
-    load_stop: Arc<AtomicBool>,
-    play_stop: Arc<AtomicBool>,
+enum ActivePlayback {
+    #[cfg(target_os = "windows")]
+    MediaFoundation {
+        handles: MfSessionHandles,
+        proxy_ids: Vec<u64>,
+    },
+    Software {
+        video_buf: Option<Arc<GrowingMediaBuffer>>,
+        audio_buf: Arc<GrowingMediaBuffer>,
+        duration_secs: Arc<Mutex<f64>>,
+        position_ms: Arc<AtomicU64>,
+        paused: Arc<AtomicBool>,
+        muted: Arc<AtomicBool>,
+        load_stop: Arc<AtomicBool>,
+        play_stop: Arc<AtomicBool>,
+        proxy_ids: Vec<u64>,
+    },
+}
+
+impl ActivePlayback {
+    fn stop_and_cleanup(self, proxy: &Option<Arc<LocalMediaProxy>>) {
+        match self {
+            #[cfg(target_os = "windows")]
+            ActivePlayback::MediaFoundation { handles, proxy_ids } => {
+                handles.stop.store(true, Ordering::Relaxed);
+                if let Some(p) = proxy {
+                    for id in proxy_ids {
+                        p.unregister(id);
+                    }
+                }
+            }
+            ActivePlayback::Software {
+                load_stop,
+                play_stop,
+                proxy_ids,
+                ..
+            } => {
+                play_stop.store(true, Ordering::Relaxed);
+                load_stop.store(true, Ordering::Relaxed);
+                if let Some(p) = proxy {
+                    for id in proxy_ids {
+                        p.unregister(id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct ReadyFrame {
     rgba: SharedPixelBuffer<Rgba8Pixel>,
-    dts_ms: u64,
+    pts_ms: u64,
     total_ms: f64,
     ambient: Option<(u8, u8, u8)>,
 }
 
-/// 100% standalone pure-Rust native media engine:
-/// - Continuous plain GET streaming (zero Range-header HTTP 403s) + YouTube `&range=` instant seek jumps
-/// - Pipelined 2-thread H.264 decode + 1ms Windows high-res frame pacing locked to WASAPI audio clock
-/// - Zero WebView, zero iframe, zero FFmpeg/mpv/yt-dlp, zero embed restrictions
+/// Hardware-accelerated native media engine:
+/// - Windows: GPU-accelerated Windows Media Foundation (`IMFSourceReader` + DXVA2/D3D11VA + native B-frame PTS ordering + instant `SetCurrentPosition` seek)
+/// - Loopback `127.0.0.1` HTTP streaming proxy with 1 MB RAM prefetch cache + automatic transparent HTTP 403 InnerTube client rotation
+/// - Automatic pure-Rust PTS-reordered software fallback on non-Windows or unsupported codecs
 pub struct VideoEngine;
 
 impl VideoEngine {
     pub fn spawn(
         rt: Arc<Runtime>,
+        innertube: Arc<InnerTubeClient>,
         ui_weak: Weak<AppWindow>,
         pip_weak: Weak<PipWindow>,
         pip_open: Arc<AtomicBool>,
     ) -> UnboundedSender<PlayerCommand> {
         let (tx, mut rx) = mpsc::unbounded_channel::<PlayerCommand>();
+        let tx_self = tx.clone();
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(12)
             .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| Client::new());
 
+        let proxy = LocalMediaProxy::start(&rt, http.clone(), innertube).ok();
         let rt_loader = rt.clone();
 
         rt.spawn(async move {
             let mut is_playing = false;
             let mut is_muted = false;
             let mut audio_only = false;
-            let mut active: Option<ActiveSession> = None;
+            let mut active: Option<ActivePlayback> = None;
+            let mut session_seq: u64 = 0;
 
             while let Some(cmd) = rx.recv().await {
                 match cmd {
                     PlayerCommand::Stop => {
+                        session_seq = session_seq.wrapping_add(1);
                         if let Some(prev) = active.take() {
-                            prev.play_stop.store(true, Ordering::Relaxed);
-                            prev.load_stop.store(true, Ordering::Relaxed);
+                            prev.stop_and_cleanup(&proxy);
                         }
                         is_playing = false;
                     }
@@ -477,10 +527,15 @@ impl VideoEngine {
                         audio_len,
                         user_agent,
                         title,
+                        video_id,
+                        target_itag,
+                        target_height,
+                        client_used,
                     } => {
+                        session_seq = session_seq.wrapping_add(1);
+                        let cur_session = session_seq;
                         if let Some(prev) = active.take() {
-                            prev.play_stop.store(true, Ordering::Relaxed);
-                            prev.load_stop.store(true, Ordering::Relaxed);
+                            prev.stop_and_cleanup(&proxy);
                         }
 
                         is_playing = true;
@@ -499,7 +554,7 @@ impl VideoEngine {
                                 app.set_player_status(SharedString::from(if source_is_audio_only {
                                     "Starting audio..."
                                 } else {
-                                    "Starting stream..."
+                                    "Starting hardware stream..."
                                 }));
                             }
                             if let Some(pip) = pip_c.upgrade() {
@@ -508,78 +563,176 @@ impl VideoEngine {
                             }
                         });
 
-                        let paused = Arc::new(AtomicBool::new(false));
-                        let muted = Arc::new(AtomicBool::new(is_muted));
-                        let load_stop = Arc::new(AtomicBool::new(false));
-                        let play_stop = Arc::new(AtomicBool::new(false));
-                        let duration_secs = Arc::new(Mutex::new(240.0f64));
-                        let position_ms = Arc::new(AtomicU64::new(0));
-
-                        let video_buf = video_url.as_ref().map(|v_url| {
-                            let buf = GrowingMediaBuffer::new();
-                            spawn_media_loader(
-                                &rt_loader,
-                                http.clone(),
-                                v_url.clone(),
-                                video_len,
-                                user_agent.clone(),
-                                buf.clone(),
-                                load_stop.clone(),
-                            );
-                            buf
-                        });
-
-                        let audio_buf = match (audio_url.as_ref(), &video_buf) {
-                            (Some(a_url), _) => {
-                                let buf = GrowingMediaBuffer::new();
-                                spawn_media_loader(
-                                    &rt_loader,
-                                    http.clone(),
-                                    a_url.clone(),
-                                    audio_len,
-                                    user_agent.clone(),
-                                    buf.clone(),
-                                    load_stop.clone(),
-                                );
-                                buf
+                        // Route remote HTTP(S) URLs through our 127.0.0.1 self-healing loopback proxy
+                        // (local offline C:\...\file.mp4 paths go straight to Media Foundation!)
+                        let mut proxy_ids: Vec<u64> = Vec::new();
+                        let resolved_video = match video_url {
+                            Some(url) if is_http_url(&url) => {
+                                if let Some(p) = &proxy {
+                                    let (id, local_url) = p
+                                        .register(
+                                            ProxyStreamSpec {
+                                                url,
+                                                content_length: video_len,
+                                                user_agent: user_agent.clone(),
+                                                content_type: "video/mp4".to_string(),
+                                                video_id: video_id.clone(),
+                                                client_used: client_used.clone(),
+                                                kind: StreamKind::Video {
+                                                    target_itag,
+                                                    target_height: target_height.max(360),
+                                                },
+                                            },
+                                            "mp4",
+                                        )
+                                        .await;
+                                    proxy_ids.push(id);
+                                    Some(local_url)
+                                } else {
+                                    Some(url)
+                                }
                             }
-                            (None, Some(v_buf)) => v_buf.clone(),
-                            (None, None) => {
-                                set_ui_status(&ui_weak, "No playable stream URL returned by YouTube.");
-                                continue;
-                            }
+                            other => other,
                         };
 
-                        spawn_playback_workers(
-                            video_buf.clone(),
-                            audio_buf.clone(),
-                            duration_secs.clone(),
-                            position_ms.clone(),
-                            0,
-                            audio_only,
-                            paused.clone(),
-                            muted.clone(),
-                            play_stop.clone(),
-                            ui_weak.clone(),
-                            pip_weak.clone(),
-                            pip_open.clone(),
-                        );
+                        let resolved_audio = match audio_url {
+                            Some(url) if is_http_url(&url) => {
+                                if let Some(p) = &proxy {
+                                    let (id, local_url) = p
+                                        .register(
+                                            ProxyStreamSpec {
+                                                url,
+                                                content_length: audio_len,
+                                                user_agent: user_agent.clone(),
+                                                content_type: "audio/mp4".to_string(),
+                                                video_id: video_id.clone(),
+                                                client_used: client_used.clone(),
+                                                kind: StreamKind::Audio,
+                                            },
+                                            "m4a",
+                                        )
+                                        .await;
+                                    proxy_ids.push(id);
+                                    Some(local_url)
+                                } else {
+                                    Some(url)
+                                }
+                            }
+                            other => other,
+                        };
 
-                        active = Some(ActiveSession {
-                            video_buf,
-                            audio_buf,
-                            duration_secs,
-                            position_ms,
-                            paused,
-                            muted,
-                            load_stop,
-                            play_stop,
-                        });
+                        if resolved_video.is_none() && resolved_audio.is_none() {
+                            set_ui_status(&ui_weak, "No playable stream URL returned by YouTube.");
+                            continue;
+                        }
+
+                        #[cfg(target_os = "windows")]
+                        {
+                            let fb_tx = tx_self.clone();
+                            let fb_vid = resolved_video.clone();
+                            let fb_aud = resolved_audio.clone();
+                            let fb_ua = user_agent.clone();
+                            let on_fail = Arc::new(move |reason: String| {
+                                let _ = fb_tx.send(PlayerCommand::FallbackSoftware {
+                                    session_id: cur_session,
+                                    video_url: fb_vid.clone(),
+                                    audio_url: fb_aud.clone(),
+                                    video_len,
+                                    audio_len,
+                                    user_agent: fb_ua.clone(),
+                                    reason,
+                                });
+                            });
+
+                            let handles = spawn_mf_playback(
+                                resolved_video,
+                                resolved_audio,
+                                audio_only,
+                                is_muted,
+                                ui_weak.clone(),
+                                pip_weak.clone(),
+                                pip_open.clone(),
+                                on_fail,
+                            );
+
+                            active = Some(ActivePlayback::MediaFoundation { handles, proxy_ids });
+                        }
+
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let _ = cur_session;
+                            let _ = &tx_self;
+                            active = start_software_session(
+                                &rt_loader,
+                                &http,
+                                resolved_video,
+                                resolved_audio,
+                                video_len,
+                                audio_len,
+                                user_agent,
+                                is_muted,
+                                audio_only,
+                                proxy_ids,
+                                &ui_weak,
+                                &pip_weak,
+                                &pip_open,
+                            );
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    PlayerCommand::FallbackSoftware {
+                        session_id,
+                        video_url,
+                        audio_url,
+                        video_len,
+                        audio_len,
+                        user_agent,
+                        reason,
+                    } => {
+                        if session_id != session_seq {
+                            continue;
+                        }
+                        let kept_proxy_ids = match active.take() {
+                            Some(ActivePlayback::MediaFoundation { handles, proxy_ids }) => {
+                                handles.stop.store(true, Ordering::Relaxed);
+                                proxy_ids
+                            }
+                            Some(other) => {
+                                other.stop_and_cleanup(&proxy);
+                                Vec::new()
+                            }
+                            None => Vec::new(),
+                        };
+
+                        let _ = reason;
+                        set_ui_status(&ui_weak, "Switching to software decoder...");
+                        active = start_software_session(
+                            &rt_loader,
+                            &http,
+                            video_url,
+                            audio_url,
+                            video_len,
+                            audio_len,
+                            user_agent,
+                            is_muted,
+                            audio_only,
+                            kept_proxy_ids,
+                            &ui_weak,
+                            &pip_weak,
+                            &pip_open,
+                        );
                     }
                     PlayerCommand::TogglePlayPause => {
                         is_playing = !is_playing;
-                        if let Some(sess) = &active {
-                            sess.paused.store(!is_playing, Ordering::Relaxed);
+                        match &active {
+                            #[cfg(target_os = "windows")]
+                            Some(ActivePlayback::MediaFoundation { handles, .. }) => {
+                                handles.paused.store(!is_playing, Ordering::Relaxed);
+                            }
+                            Some(ActivePlayback::Software { paused, .. }) => {
+                                paused.store(!is_playing, Ordering::Relaxed);
+                            }
+                            None => {}
                         }
                         let ui_c = ui_weak.clone();
                         let pip_c = pip_weak.clone();
@@ -595,8 +748,15 @@ impl VideoEngine {
                     }
                     PlayerCommand::ToggleMute => {
                         is_muted = !is_muted;
-                        if let Some(sess) = &active {
-                            sess.muted.store(is_muted, Ordering::Relaxed);
+                        match &active {
+                            #[cfg(target_os = "windows")]
+                            Some(ActivePlayback::MediaFoundation { handles, .. }) => {
+                                handles.muted.store(is_muted, Ordering::Relaxed);
+                            }
+                            Some(ActivePlayback::Software { muted, .. }) => {
+                                muted.store(is_muted, Ordering::Relaxed);
+                            }
+                            None => {}
                         }
                         let ui_c = ui_weak.clone();
                         let muted_now = is_muted;
@@ -615,124 +775,269 @@ impl VideoEngine {
                                 app.set_audio_only(ao_now);
                             }
                         });
-                        if let Some(prev) = active.take() {
-                            prev.play_stop.store(true, Ordering::Relaxed);
-                            let resume_ms = prev.position_ms.load(Ordering::Relaxed);
-                            let paused = Arc::new(AtomicBool::new(!is_playing));
-                            let muted = Arc::new(AtomicBool::new(is_muted));
-                            let play_stop = Arc::new(AtomicBool::new(false));
-                            spawn_playback_workers(
-                                prev.video_buf.clone(),
-                                prev.audio_buf.clone(),
-                                prev.duration_secs.clone(),
-                                prev.position_ms.clone(),
-                                resume_ms,
-                                audio_only,
-                                paused.clone(),
-                                muted.clone(),
-                                play_stop.clone(),
-                                ui_weak.clone(),
-                                pip_weak.clone(),
-                                pip_open.clone(),
-                            );
-                            active = Some(ActiveSession {
-                                video_buf: prev.video_buf,
-                                audio_buf: prev.audio_buf,
-                                duration_secs: prev.duration_secs,
-                                position_ms: prev.position_ms,
-                                paused,
-                                muted,
-                                load_stop: prev.load_stop,
+
+                        match active.take() {
+                            #[cfg(target_os = "windows")]
+                            Some(ActivePlayback::MediaFoundation { handles, proxy_ids }) => {
+                                handles.audio_only.store(audio_only, Ordering::Relaxed);
+                                active = Some(ActivePlayback::MediaFoundation { handles, proxy_ids });
+                            }
+                            Some(ActivePlayback::Software {
+                                video_buf,
+                                audio_buf,
+                                duration_secs,
+                                position_ms,
+                                load_stop,
                                 play_stop,
-                            });
+                                proxy_ids,
+                                ..
+                            }) => {
+                                play_stop.store(true, Ordering::Relaxed);
+                                let resume_ms = position_ms.load(Ordering::Relaxed);
+                                let paused = Arc::new(AtomicBool::new(!is_playing));
+                                let muted = Arc::new(AtomicBool::new(is_muted));
+                                let new_play_stop = Arc::new(AtomicBool::new(false));
+                                spawn_software_playback_workers(
+                                    video_buf.clone(),
+                                    audio_buf.clone(),
+                                    duration_secs.clone(),
+                                    position_ms.clone(),
+                                    resume_ms,
+                                    audio_only,
+                                    paused.clone(),
+                                    muted.clone(),
+                                    new_play_stop.clone(),
+                                    ui_weak.clone(),
+                                    pip_weak.clone(),
+                                    pip_open.clone(),
+                                );
+                                active = Some(ActivePlayback::Software {
+                                    video_buf,
+                                    audio_buf,
+                                    duration_secs,
+                                    position_ms,
+                                    paused,
+                                    muted,
+                                    load_stop,
+                                    play_stop: new_play_stop,
+                                    proxy_ids,
+                                });
+                            }
+                            None => {}
                         }
                     }
-                    PlayerCommand::SeekRelative(delta_secs) => {
-                        if let Some(prev) = active.take() {
-                            prev.play_stop.store(true, Ordering::Relaxed);
-                            let dur = prev.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
+                    PlayerCommand::SeekRelative(delta_secs) => match active.take() {
+                        #[cfg(target_os = "windows")]
+                        Some(ActivePlayback::MediaFoundation { handles, proxy_ids }) => {
+                            let dur = handles.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
                             let total_ms = (dur * 1000.0) as u64;
-                            let cur_ms = prev.position_ms.load(Ordering::Relaxed);
+                            let cur_ms = handles.position_ms.load(Ordering::Relaxed);
                             let target_ms = (cur_ms as i64 + delta_secs * 1000)
                                 .clamp(0, total_ms as i64) as u64;
-                            prev.position_ms.store(target_ms, Ordering::Relaxed);
+                            handles.request_seek(target_ms);
+                            active = Some(ActivePlayback::MediaFoundation { handles, proxy_ids });
+                        }
+                        Some(ActivePlayback::Software {
+                            video_buf,
+                            audio_buf,
+                            duration_secs,
+                            position_ms,
+                            load_stop,
+                            play_stop,
+                            proxy_ids,
+                            ..
+                        }) => {
+                            play_stop.store(true, Ordering::Relaxed);
+                            let dur = duration_secs.lock().map(|g| *g).unwrap_or(240.0);
+                            let total_ms = (dur * 1000.0) as u64;
+                            let cur_ms = position_ms.load(Ordering::Relaxed);
+                            let target_ms = (cur_ms as i64 + delta_secs * 1000)
+                                .clamp(0, total_ms as i64) as u64;
+                            position_ms.store(target_ms, Ordering::Relaxed);
 
                             let paused = Arc::new(AtomicBool::new(!is_playing));
                             let muted = Arc::new(AtomicBool::new(is_muted));
-                            let play_stop = Arc::new(AtomicBool::new(false));
-
-                            spawn_playback_workers(
-                                prev.video_buf.clone(),
-                                prev.audio_buf.clone(),
-                                prev.duration_secs.clone(),
-                                prev.position_ms.clone(),
+                            let new_play_stop = Arc::new(AtomicBool::new(false));
+                            spawn_software_playback_workers(
+                                video_buf.clone(),
+                                audio_buf.clone(),
+                                duration_secs.clone(),
+                                position_ms.clone(),
                                 target_ms,
                                 audio_only,
                                 paused.clone(),
                                 muted.clone(),
-                                play_stop.clone(),
+                                new_play_stop.clone(),
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
                             );
-
-                            active = Some(ActiveSession {
-                                video_buf: prev.video_buf,
-                                audio_buf: prev.audio_buf,
-                                duration_secs: prev.duration_secs,
-                                position_ms: prev.position_ms,
+                            active = Some(ActivePlayback::Software {
+                                video_buf,
+                                audio_buf,
+                                duration_secs,
+                                position_ms,
                                 paused,
                                 muted,
-                                load_stop: prev.load_stop,
-                                play_stop,
+                                load_stop,
+                                play_stop: new_play_stop,
+                                proxy_ids,
                             });
                         }
-                    }
-                    PlayerCommand::SeekRatio(ratio) => {
-                        if let Some(prev) = active.take() {
-                            prev.play_stop.store(true, Ordering::Relaxed);
-                            let dur = prev.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
+                        None => {}
+                    },
+                    PlayerCommand::SeekRatio(ratio) => match active.take() {
+                        #[cfg(target_os = "windows")]
+                        Some(ActivePlayback::MediaFoundation { handles, proxy_ids }) => {
+                            let dur = handles.duration_secs.lock().map(|g| *g).unwrap_or(240.0);
                             let total_ms = (dur * 1000.0) as u64;
                             let target_ms = ((ratio.clamp(0.0, 1.0)) * total_ms as f64) as u64;
-                            prev.position_ms.store(target_ms, Ordering::Relaxed);
+                            handles.request_seek(target_ms);
+                            active = Some(ActivePlayback::MediaFoundation { handles, proxy_ids });
+                        }
+                        Some(ActivePlayback::Software {
+                            video_buf,
+                            audio_buf,
+                            duration_secs,
+                            position_ms,
+                            load_stop,
+                            play_stop,
+                            proxy_ids,
+                            ..
+                        }) => {
+                            play_stop.store(true, Ordering::Relaxed);
+                            let dur = duration_secs.lock().map(|g| *g).unwrap_or(240.0);
+                            let total_ms = (dur * 1000.0) as u64;
+                            let target_ms = ((ratio.clamp(0.0, 1.0)) * total_ms as f64) as u64;
+                            position_ms.store(target_ms, Ordering::Relaxed);
 
                             let paused = Arc::new(AtomicBool::new(!is_playing));
                             let muted = Arc::new(AtomicBool::new(is_muted));
-                            let play_stop = Arc::new(AtomicBool::new(false));
-
-                            spawn_playback_workers(
-                                prev.video_buf.clone(),
-                                prev.audio_buf.clone(),
-                                prev.duration_secs.clone(),
-                                prev.position_ms.clone(),
+                            let new_play_stop = Arc::new(AtomicBool::new(false));
+                            spawn_software_playback_workers(
+                                video_buf.clone(),
+                                audio_buf.clone(),
+                                duration_secs.clone(),
+                                position_ms.clone(),
                                 target_ms,
                                 audio_only,
                                 paused.clone(),
                                 muted.clone(),
-                                play_stop.clone(),
+                                new_play_stop.clone(),
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
                             );
-
-                            active = Some(ActiveSession {
-                                video_buf: prev.video_buf,
-                                audio_buf: prev.audio_buf,
-                                duration_secs: prev.duration_secs,
-                                position_ms: prev.position_ms,
+                            active = Some(ActivePlayback::Software {
+                                video_buf,
+                                audio_buf,
+                                duration_secs,
+                                position_ms,
                                 paused,
                                 muted,
-                                load_stop: prev.load_stop,
-                                play_stop,
+                                load_stop,
+                                play_stop: new_play_stop,
+                                proxy_ids,
                             });
                         }
-                    }
+                        None => {}
+                    },
                 }
             }
         });
 
         tx
     }
+}
+
+fn is_http_url(s: &str) -> bool {
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_software_session(
+    rt_loader: &Arc<Runtime>,
+    http: &Client,
+    video_url: Option<String>,
+    audio_url: Option<String>,
+    video_len: Option<u64>,
+    audio_len: Option<u64>,
+    user_agent: String,
+    is_muted: bool,
+    audio_only: bool,
+    proxy_ids: Vec<u64>,
+    ui_weak: &Weak<AppWindow>,
+    pip_weak: &Weak<PipWindow>,
+    pip_open: &Arc<AtomicBool>,
+) -> Option<ActivePlayback> {
+    let paused = Arc::new(AtomicBool::new(false));
+    let muted = Arc::new(AtomicBool::new(is_muted));
+    let load_stop = Arc::new(AtomicBool::new(false));
+    let play_stop = Arc::new(AtomicBool::new(false));
+    let duration_secs = Arc::new(Mutex::new(240.0f64));
+    let position_ms = Arc::new(AtomicU64::new(0));
+
+    let video_buf = video_url.as_ref().map(|v_url| {
+        let buf = GrowingMediaBuffer::new();
+        spawn_media_loader(
+            rt_loader,
+            http.clone(),
+            v_url.clone(),
+            video_len,
+            user_agent.clone(),
+            buf.clone(),
+            load_stop.clone(),
+        );
+        buf
+    });
+
+    let audio_buf = match (audio_url.as_ref(), &video_buf) {
+        (Some(a_url), _) => {
+            let buf = GrowingMediaBuffer::new();
+            spawn_media_loader(
+                rt_loader,
+                http.clone(),
+                a_url.clone(),
+                audio_len,
+                user_agent,
+                buf.clone(),
+                load_stop.clone(),
+            );
+            buf
+        }
+        (None, Some(v_buf)) => v_buf.clone(),
+        (None, None) => {
+            set_ui_status(ui_weak, "No playable stream URL returned by YouTube.");
+            return None;
+        }
+    };
+
+    spawn_software_playback_workers(
+        video_buf.clone(),
+        audio_buf.clone(),
+        duration_secs.clone(),
+        position_ms.clone(),
+        0,
+        audio_only,
+        paused.clone(),
+        muted.clone(),
+        play_stop.clone(),
+        ui_weak.clone(),
+        pip_weak.clone(),
+        pip_open.clone(),
+    );
+
+    Some(ActivePlayback::Software {
+        video_buf,
+        audio_buf,
+        duration_secs,
+        position_ms,
+        paused,
+        muted,
+        load_stop,
+        play_stop,
+        proxy_ids,
+    })
 }
 
 fn set_ui_status(ui_weak: &Weak<AppWindow>, msg: &str) {
@@ -754,10 +1059,6 @@ fn build_range_url(base: &str, start: u64, end: u64) -> String {
     format!("{base}{sep}range={start}-{end}")
 }
 
-/// Spawns:
-/// 1. Primary continuous stream loader (plain GET from byte 0 -> zero Range-header 403s, fast startup,
-///    automatic `&range=` continuation if TCP closes mid-video).
-/// 2. On-demand sparse seek jump loader (`&range={jump_offset}-{end}`) so seeking to any minute starts in <0.5s.
 fn spawn_media_loader(
     rt: &Arc<Runtime>,
     http: Client,
@@ -772,7 +1073,7 @@ fn spawn_media_loader(
             buf.set_total_len(len);
         }
     }
-    if !source.starts_with("http://") && !source.starts_with("https://") {
+    if !is_http_url(&source) {
         rt.spawn(async move {
             match tokio::fs::read(&source).await {
                 Ok(bytes) if !bytes.is_empty() => {
@@ -787,7 +1088,6 @@ fn spawn_media_loader(
         return;
     }
 
-    // Spawn sparse seek jump task
     let (jump_tx, mut jump_rx) = mpsc::unbounded_channel::<(u64, u64)>();
     buf.attach_jump_sender(jump_tx);
 
@@ -816,7 +1116,7 @@ fn spawn_media_loader(
             let st = jump_stop.clone();
 
             active_task = Some(tokio::spawn(async move {
-                const JUMP_CHUNK: u64 = 6_291_456;
+                const JUMP_CHUNK: u64 = 4_194_304;
                 let mut cur = start_offset;
                 let mut staging = Vec::with_capacity(65_536);
 
@@ -894,9 +1194,6 @@ fn spawn_media_loader(
         }
     });
 
-    // Primary stream loader: uses YouTube's native `&range=` chunks on googlevideo.com
-    // (bypasses plain-GET adaptive throttling and HTTP 403s, delivers full wire speed from byte 0),
-    // with automatic plain-GET fallback and exact EOF detection.
     rt.spawn(async move {
         let is_googlevideo = source.contains("googlevideo.com");
         const STREAM_CHUNK: u64 = 4_194_304;
@@ -958,7 +1255,6 @@ fn spawn_media_loader(
 
             let status = resp.status();
             if !status.is_success() && status.as_u16() != 206 {
-                // If ranged request failed at offset 0 on googlevideo, fall back once to plain GET
                 if offset == 0 && is_googlevideo && !prefer_plain {
                     prefer_plain = true;
                     continue;
@@ -1001,7 +1297,6 @@ fn spawn_media_loader(
                         if !bytes.is_empty() {
                             got_this_req += bytes.len() as u64;
                             staging.extend_from_slice(&bytes);
-                            // Flush every 8 KB during initial 512 KB so playback starts almost instantly!
                             let flush_limit = if offset + got_this_req < 512 * 1024 {
                                 8_192
                             } else {
@@ -1027,7 +1322,6 @@ fn spawn_media_loader(
 
             offset += got_this_req;
 
-            // If we got all bytes (or cleanly received a short final range chunk), we're done
             if got_this_req == 0 {
                 break;
             }
@@ -1053,7 +1347,7 @@ fn spawn_media_loader(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_playback_workers(
+fn spawn_software_playback_workers(
     video_buf_opt: Option<Arc<GrowingMediaBuffer>>,
     audio_buf: Arc<GrowingMediaBuffer>,
     duration_shared: Arc<Mutex<f64>>,
@@ -1070,7 +1364,6 @@ fn spawn_playback_workers(
     let audio_clock_ms = Arc::new(AtomicU64::new(start_ms));
     let audio_clock_active = Arc::new(AtomicBool::new(false));
 
-    // 1. Standalone pure-Rust streaming AAC/MP4 audio thread (publishes sample-accurate WASAPI clock)
     let _audio = spawn_audio_thread(
         audio_buf,
         start_ms / 1000,
@@ -1117,10 +1410,9 @@ fn spawn_playback_workers(
         return;
     };
 
-    // 2. Bounded 5-frame decoded RGBA jitter buffer decoupling H.264 decode spikes from frame presentation
-    let (frame_tx, frame_rx) = sync_channel::<ReadyFrame>(5);
+    let (frame_tx, frame_rx) = sync_channel::<ReadyFrame>(6);
 
-    // 2a. Frame Presenter Thread: 1ms Windows timer precision + WASAPI clock lock + UI backpressure
+    // Frame Presenter Thread (presents strictly in PTS order locked to WASAPI audio clock)
     let pres_paused = paused.clone();
     let pres_stop = stop.clone();
     let pres_audio_clock = audio_clock_ms.clone();
@@ -1135,8 +1427,9 @@ fn spawn_playback_workers(
         let frame_pending = Arc::new(AtomicBool::new(false));
         let mut wall_origin = Instant::now();
         let mut paused_accum = Duration::ZERO;
-        let mut base_dts: Option<u64> = None;
+        let mut base_pts: Option<u64> = None;
         let mut last_displayed_sec: u64 = u64::MAX;
+        let mut consecutive_drops: u32 = 0;
 
         'frames: while let Ok(frame) = frame_rx.recv() {
             if pres_stop.load(Ordering::Relaxed) {
@@ -1146,7 +1439,7 @@ fn spawn_playback_workers(
             if pres_paused.load(Ordering::Relaxed) {
                 let pause_start = Instant::now();
                 while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(12));
+                    std::thread::sleep(Duration::from_millis(8));
                 }
                 paused_accum += pause_start.elapsed();
                 if pres_stop.load(Ordering::Relaxed) {
@@ -1154,18 +1447,17 @@ fn spawn_playback_workers(
                 }
             }
 
-            let anchor_dts = match base_dts {
+            let anchor_pts = match base_pts {
                 Some(b) => b,
                 None => {
                     wall_origin = Instant::now();
                     paused_accum = Duration::ZERO;
                     set_ui_status(&pres_ui, "");
-                    base_dts = Some(frame.dts_ms);
-                    frame.dts_ms
+                    base_pts = Some(frame.pts_ms);
+                    frame.pts_ms
                 }
             };
 
-            // Pace smoothly to WASAPI audio clock once active, or high-res wall clock otherwise
             loop {
                 if pres_stop.load(Ordering::Relaxed) {
                     return;
@@ -1173,7 +1465,7 @@ fn spawn_playback_workers(
                 if pres_paused.load(Ordering::Relaxed) {
                     let pause_start = Instant::now();
                     while pres_paused.load(Ordering::Relaxed) && !pres_stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(12));
+                        std::thread::sleep(Duration::from_millis(8));
                     }
                     paused_accum += pause_start.elapsed();
                     continue;
@@ -1182,28 +1474,41 @@ fn spawn_playback_workers(
                 let now_ms = if pres_audio_active.load(Ordering::Relaxed) {
                     pres_audio_clock.load(Ordering::Relaxed)
                 } else {
-                    anchor_dts + wall_origin.elapsed().saturating_sub(paused_accum).as_millis() as u64
+                    anchor_pts
+                        + wall_origin
+                            .elapsed()
+                            .saturating_sub(paused_accum)
+                            .as_millis() as u64
                 };
 
-                if frame.dts_ms <= now_ms {
-                    if now_ms.saturating_sub(frame.dts_ms) > 70 && last_displayed_sec != u64::MAX {
+                if frame.pts_ms <= now_ms {
+                    if now_ms.saturating_sub(frame.pts_ms) > 110
+                        && consecutive_drops < 2
+                        && last_displayed_sec != u64::MAX
+                    {
+                        consecutive_drops += 1;
                         continue 'frames;
                     }
                     break;
                 }
 
-                let wait_ms = frame.dts_ms - now_ms;
+                let wait_ms = frame.pts_ms - now_ms;
                 if wait_ms > 2000 {
                     wall_origin = Instant::now();
                     paused_accum = Duration::ZERO;
-                    base_dts = Some(frame.dts_ms);
+                    base_pts = Some(frame.pts_ms);
                     break;
                 }
-                let sleep_ms = wait_ms.min(12);
+                let sleep_ms = if wait_ms > 8 {
+                    (wait_ms - 3).min(12)
+                } else {
+                    wait_ms.min(2)
+                };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
 
-            pres_pos.store(frame.dts_ms, Ordering::Relaxed);
+            consecutive_drops = 0;
+            pres_pos.store(frame.pts_ms, Ordering::Relaxed);
 
             if frame_pending
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -1212,14 +1517,14 @@ fn spawn_playback_workers(
                 continue;
             }
 
-            let elapsed_secs = frame.dts_ms / 1000;
+            let elapsed_secs = frame.pts_ms / 1000;
             let time_text = if elapsed_secs != last_displayed_sec {
                 last_displayed_sec = elapsed_secs;
                 Some(format!("{}:{:02}", elapsed_secs / 60, elapsed_secs % 60))
             } else {
                 None
             };
-            let progress = (frame.dts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
+            let progress = (frame.pts_ms as f64 / frame.total_ms.max(1.0)).clamp(0.0, 1.0) as f32;
             let ui_c = pres_ui.clone();
             let pip_c = pres_pip.clone();
             let update_pip = pres_pip_open.load(Ordering::Relaxed);
@@ -1253,7 +1558,7 @@ fn spawn_playback_workers(
         }
     });
 
-    // 2b. H.264 Decode + Fast YUV->RGBA Worker Thread
+    // Software H.264 Decode + PTS B-Frame Reorder Buffer Worker Thread
     std::thread::spawn(move || {
         let parse_deadline = Instant::now() + Duration::from_secs(14);
         let mut track_opt: Option<Mp4VideoTrack> = None;
@@ -1306,7 +1611,10 @@ fn spawn_playback_workers(
         let mut idx = start_idx;
         let mut decoded_count: u64 = 0;
 
-        // If seeking far ahead into a progressive MP4, immediately prefetch the jump window!
+        // 8-frame PTS reorder window fixes B-frame backward/forward time jumps in software fallback
+        const REORDER_DEPTH: usize = 8;
+        let mut reorder_buf: Vec<ReadyFrame> = Vec::with_capacity(REORDER_DEPTH + 1);
+
         if let Some(first_sample) = track.samples.get(start_idx) {
             video_buf.ensure_offset_accessible(first_sample.offset as u64);
         }
@@ -1343,7 +1651,6 @@ fn spawn_playback_workers(
             let include_headers = sample.is_keyframe || idx == start_idx;
             idx += 1;
 
-            // Read sample transparently from either the continuous head buffer OR an instant sparse jump window
             let Some(raw_sample) = video_buf.read_exact_slice(
                 sample.offset,
                 sample.size,
@@ -1362,13 +1669,6 @@ fn spawn_playback_workers(
 
             if let Ok(Some(frame)) = decoder.decode(&au) {
                 decoded_count += 1;
-
-                if decoded_count > 1 && audio_clock_active.load(Ordering::Relaxed) {
-                    let audio_now = audio_clock_ms.load(Ordering::Relaxed);
-                    if sample.dts_ms + 50 < audio_now {
-                        continue;
-                    }
-                }
 
                 let rgba = i420_to_rgba8_buffer(
                     frame.width as usize,
@@ -1390,16 +1690,31 @@ fn spawn_playback_workers(
                     None
                 };
 
-                let ready = ReadyFrame {
+                reorder_buf.push(ReadyFrame {
                     rgba,
-                    dts_ms: sample.dts_ms,
+                    pts_ms: sample.pts_ms,
                     total_ms: (track.duration_secs * 1000.0).max(1.0),
                     ambient,
-                };
+                });
 
-                if frame_tx.send(ready).is_err() {
-                    break;
+                if reorder_buf.len() >= REORDER_DEPTH {
+                    if let Some((min_i, _)) =
+                        reorder_buf.iter().enumerate().min_by_key(|(_, f)| f.pts_ms)
+                    {
+                        let next_frame = reorder_buf.remove(min_i);
+                        if frame_tx.send(next_frame).is_err() {
+                            break;
+                        }
+                    }
                 }
+            }
+        }
+
+        // Flush remaining reordered frames in strictly increasing PTS order
+        reorder_buf.sort_by_key(|f| f.pts_ms);
+        for f in reorder_buf {
+            if stop.load(Ordering::Relaxed) || frame_tx.send(f).is_err() {
+                break;
             }
         }
 
