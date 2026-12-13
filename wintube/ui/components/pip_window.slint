@@ -16,6 +16,13 @@ export component PipWindow inherits Window {
     callback restore-main();
     callback close-pip();
 
+    // Keep controls visible when hovering anywhere in PiP, including directly on top of buttons
+    property <bool> controls-hovered: hover-area.has-hover
+        || close-ta.has-hover
+        || play-ta.has-hover
+        || expand-ta.has-hover
+        || !root.is-playing;
+
     Rectangle {
         width: 100%;
         height: 100%;
@@ -29,20 +36,21 @@ export component PipWindow inherits Window {
             width: 100%;
             height: 100%;
             source: root.video-frame;
-            image-fit: cover;
+            image-fit: contain;
         }
 
         hover-area := TouchArea {
             width: 100%;
             height: 100%;
+            clicked => { root.toggle-play(); }
         }
 
         Rectangle {
-            opacity: hover-area.has-hover ? 1.0 : 0.0;
-            animate opacity { duration: 150ms; }
+            opacity: root.controls-hovered ? 1.0 : 0.0;
+            animate opacity { duration: 150ms; easing: ease-out; }
             width: 100%;
             height: 100%;
-            background: @linear-gradient(180deg, #000000aa 0%, transparent 45%, #000000cc 100%);
+            background: @linear-gradient(180deg, #000000b8 0%, transparent 45%, #000000d4 100%);
 
             VerticalLayout {
                 padding: 12px;
@@ -50,26 +58,37 @@ export component PipWindow inherits Window {
 
                 HorizontalLayout {
                     alignment: space-between;
+                    spacing: 8px;
+
                     Text {
+                        horizontal-stretch: 1;
                         text: root.video-title;
                         color: #ffffff;
                         font-size: 12px;
                         font-weight: 600;
                         overflow: elide;
+                        vertical-alignment: center;
                     }
+
                     Rectangle {
-                        width: 26px;
-                        height: 26px;
-                        border-radius: 13px;
-                        background: #00000090;
-                        TouchArea {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: close-ta.has-hover ? #ef4444d8 : #00000099;
+                        animate background { duration: 120ms; }
+
+                        close-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.close-pip(); }
                         }
+
                         Text {
                             text: "×";
                             color: #ffffff;
-                            font-size: 15px;
+                            font-size: 16px;
+                            font-weight: 700;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -81,14 +100,19 @@ export component PipWindow inherits Window {
                     alignment: center;
 
                     Rectangle {
-                        width: 84px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: Theme.accent;
-                        TouchArea {
+                        width: 88px;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: play-ta.has-hover ? Theme.accent.brighter(0.14) : Theme.accent;
+                        animate background { duration: 120ms; }
+
+                        play-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.toggle-play(); }
                         }
+
                         Text {
                             text: root.is-playing ? "Pause" : "Play";
                             color: #ffffff;
@@ -100,14 +124,21 @@ export component PipWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 96px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: #ffffff26;
-                        TouchArea {
+                        width: 98px;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: expand-ta.has-hover ? #ffffff42 : #ffffff26;
+                        border-width: 1px;
+                        border-color: #ffffff2e;
+                        animate background { duration: 120ms; }
+
+                        expand-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.restore-main(); }
                         }
+
                         Text {
                             text: "Expand";
                             color: #ffffff;

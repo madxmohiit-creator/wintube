@@ -14,11 +14,10 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSourceReader,
     MFAudioFormat_Float, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
     MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_NV12,
-    MFVideoFormat_RGB32, MFSTARTUP_FULL, MF_LOW_LATENCY, MF_MT_AUDIO_NUM_CHANNELS,
+    MFVideoFormat_RGB32, MFSTARTUP_FULL, MF_MT_AUDIO_NUM_CHANNELS,
     MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_STREAMTICK, MF_SOURCE_READER_ALL_STREAMS,
+    MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_STREAMTICK, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE, MF_VERSION,
 };
@@ -122,12 +121,13 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 fn create_source_reader(url_or_path: &str, enable_video_processing: bool) -> Result<IMFSourceReader> {
     unsafe {
         let mut attrs_opt: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs_opt, 4)
+        MFCreateAttributes(&mut attrs_opt, 2)
             .map_err(|e| anyhow!("MFCreateAttributes failed: {e}"))?;
         let attrs = attrs_opt.ok_or_else(|| anyhow!("MFCreateAttributes returned null"))?;
 
-        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+        // Do NOT set MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS without a D3D11 device manager
+        // (causes unmapped black GPU surfaces on Windows 10/11), and do NOT set MF_LOW_LATENCY
+        // (breaks High-Profile H.264 B-frame reordering on 720p/1080p YouTube streams).
         if enable_video_processing {
             let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
         }
@@ -172,17 +172,19 @@ fn query_video_geometry(reader: &IMFSourceReader, mode: VideoPixelMode) -> Resul
     }
 }
 
-fn configure_video_output(reader: &IMFSourceReader) -> Result<VideoPixelMode> {
+fn configure_video_output(reader: &IMFSourceReader, prefer_rgb32: bool) -> Result<VideoPixelMode> {
     unsafe {
         let video_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, BOOL::from(false))?;
         reader.SetStreamSelection(video_idx, BOOL::from(true))?;
 
-        let rgb_type = MFCreateMediaType()?;
-        rgb_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-        rgb_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        if reader.SetCurrentMediaType(video_idx, None, &rgb_type).is_ok() {
-            return Ok(VideoPixelMode::Rgb32);
+        if prefer_rgb32 {
+            let rgb_type = MFCreateMediaType()?;
+            rgb_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            rgb_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            if reader.SetCurrentMediaType(video_idx, None, &rgb_type).is_ok() {
+                return Ok(VideoPixelMode::Rgb32);
+            }
         }
 
         let nv12_type = MFCreateMediaType()?;
@@ -240,13 +242,25 @@ unsafe fn bgra_rows_to_rgba(
     out
 }
 
-/// BT.709 integer NV12 -> RGBA8 fallback for GPU drivers declining RGB32 video processing.
+/// BT.709 integer NV12 -> RGBA8 with automatic 16-row macroblock plane-height detection.
 fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
     let w = width as usize;
     let h = height as usize;
     let mut out = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     let dst = out.make_mut_bytes();
-    let uv_base = stride * h;
+
+    // Detect padded Y-plane height (e.g. 1088 for 1080p H.264) from exact buffer length
+    let plane_h = if stride > 0 {
+        let inferred = (data.len() * 2) / (3 * stride);
+        if inferred >= h && inferred <= h + 64 {
+            inferred
+        } else {
+            h
+        }
+    } else {
+        h
+    };
+    let uv_base = stride * plane_h;
 
     for y in 0..h {
         let y_off = y * stride;
@@ -269,6 +283,24 @@ fn nv12_to_rgba(data: &[u8], stride: usize, width: u32, height: u32) -> SharedPi
         }
     }
     out
+}
+
+fn is_frame_pure_black(buf: &SharedPixelBuffer<Rgba8Pixel>) -> bool {
+    let bytes = buf.as_bytes();
+    let pixels = bytes.len() / 4;
+    if pixels < 4 {
+        return true;
+    }
+    let step = (pixels / 48).max(1);
+    let mut i = 0;
+    while i < pixels {
+        let o = i * 4;
+        if bytes[o] > 2 || bytes[o + 1] > 2 || bytes[o + 2] > 2 {
+            return false;
+        }
+        i += step;
+    }
+    true
 }
 
 fn sample_ambient_color(buf: &SharedPixelBuffer<Rgba8Pixel>) -> (u8, u8, u8) {
@@ -332,13 +364,19 @@ fn extract_video_frame(
             match mode {
                 VideoPixelMode::Rgb32 => {
                     let abs_stride = default_stride.unsigned_abs().max(width * 4) as usize;
-                    if (cur_len as usize) < abs_stride * (height as usize) {
+                    let avail_rows = ((cur_len as usize) / abs_stride).min(height as usize) as u32;
+                    if avail_rows == 0 {
                         Err(anyhow!("Short RGB32 buffer"))
                     } else if default_stride < 0 {
-                        let top = ptr.add((height as usize - 1) * abs_stride);
-                        Ok(bgra_rows_to_rgba(top, -(abs_stride as isize), width, height))
+                        let top = ptr.add((avail_rows as usize - 1) * abs_stride);
+                        Ok(bgra_rows_to_rgba(
+                            top,
+                            -(abs_stride as isize),
+                            width,
+                            avail_rows,
+                        ))
                     } else {
-                        Ok(bgra_rows_to_rgba(ptr, abs_stride as isize, width, height))
+                        Ok(bgra_rows_to_rgba(ptr, abs_stride as isize, width, avail_rows))
                     }
                 }
                 VideoPixelMode::Nv12 => {
@@ -661,9 +699,18 @@ fn run_mf_video_thread(
 ) -> Result<()> {
     let _guard = ComMfGuard::init()?;
 
-    let reader = create_source_reader(&url_or_path, true)
-        .or_else(|_| create_source_reader(&url_or_path, false))?;
-    let mode = configure_video_output(&reader)?;
+    // Start directly with native NV12 (bypasses buggy OEM MFVideoProcessorMFT black frames),
+    // falling back to RGB32 video-processing only if a codec declines NV12.
+    let (mut reader, mut mode) = match create_source_reader(&url_or_path, false)
+        .and_then(|r| configure_video_output(&r, false).map(|m| (r, m)))
+    {
+        Ok(pair) => pair,
+        Err(_) => {
+            let r = create_source_reader(&url_or_path, true)?;
+            let m = configure_video_output(&r, true)?;
+            (r, m)
+        }
+    };
     let (mut width, mut height, mut stride) = query_video_geometry(&reader, mode)?;
 
     let total_secs = query_reader_duration_secs(&reader).unwrap_or(240.0).max(1.0);
@@ -680,6 +727,9 @@ fn run_mf_video_thread(
     let video_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
     let mut frame_counter: u64 = 0;
     let mut skip_until_ms: Option<u64> = None;
+    let mut consecutive_extract_errs: u32 = 0;
+    let mut black_streak: u32 = 0;
+    let mut swapped_pipeline = false;
 
     while !stop.load(Ordering::Relaxed) {
         let req_seek = pending_seek_ms.swap(-1, Ordering::AcqRel);
@@ -742,9 +792,51 @@ fn run_mf_video_thread(
             skip_until_ms = None;
         }
 
-        let Ok(rgba) = extract_video_frame(&sample, mode, width, height, stride) else {
-            continue;
+        let rgba = match extract_video_frame(&sample, mode, width, height, stride) {
+            Ok(buf) => {
+                consecutive_extract_errs = 0;
+                buf
+            }
+            Err(err) => {
+                consecutive_extract_errs += 1;
+                if consecutive_extract_errs >= 12 {
+                    return Err(anyhow!("Video frame decode failed: {err}"));
+                }
+                continue;
+            }
         };
+
+        // Self-heal if active pipeline emits 24 consecutive pure-black frames
+        if !swapped_pipeline {
+            if is_frame_pure_black(&rgba) {
+                black_streak += 1;
+                if black_streak >= 24 {
+                    swapped_pipeline = true;
+                    let alt_rgb = mode == VideoPixelMode::Nv12;
+                    if let Ok(alt_reader) = create_source_reader(&url_or_path, alt_rgb) {
+                        if let Ok(alt_mode) = configure_video_output(&alt_reader, alt_rgb) {
+                            if let Ok((w, h, s)) = query_video_geometry(&alt_reader, alt_mode) {
+                                let resume_100ns = (pts_ms as i64).saturating_mul(10_000);
+                                unsafe {
+                                    let _ = alt_reader.SetCurrentPosition(
+                                        &GUID::zeroed(),
+                                        &PROPVARIANT::from(resume_100ns),
+                                    );
+                                }
+                                reader = alt_reader;
+                                mode = alt_mode;
+                                width = w;
+                                height = h;
+                                stride = s;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            } else {
+                swapped_pipeline = true;
+            }
+        }
 
         frame_counter += 1;
         let ambient = (frame_counter % 8 == 1).then(|| sample_ambient_color(&rgba));

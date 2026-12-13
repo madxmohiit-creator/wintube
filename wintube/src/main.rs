@@ -345,6 +345,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
     let s = state.clone();
     ui.on_open_pip(move || {
         if let (Some(app), Some(pip_win)) = (s.ui.upgrade(), s.pip.upgrade()) {
+            pip_win.set_video_frame(app.get_video_frame());
             pip_win.set_video_title(app.get_current_video().title);
             pip_win.set_is_playing(app.get_is_playing());
             app.set_player_open(false);
@@ -370,8 +371,13 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
     let s = state.clone();
     pip.on_close_pip(move || {
         s.pip_open.store(false, Ordering::Relaxed);
+        s.engine.send(PlayerCommand::Stop);
         if let Some(pip_win) = s.pip.upgrade() {
             let _ = pip_win.hide();
+        }
+        if let Some(app) = s.ui.upgrade() {
+            app.set_is_playing(false);
+            app.set_player_status(SharedString::default());
         }
     });
 }
@@ -505,6 +511,7 @@ fn start_video_playback(s: AppState, vid: String) {
             app.set_current_video(to_video_card(&meta, Image::default(), false));
             app.set_duration_text(SharedString::from(meta.duration.as_str()));
         }
+        app.set_audio_only(false);
         app.set_video_frame(Image::default());
         app.set_playback_progress(0.0);
         app.set_current_time_text(SharedString::from("0:00"));
