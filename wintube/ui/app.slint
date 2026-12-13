@@ -344,19 +344,19 @@ export component AppWindow inherits Window {
                         spacing: 14px;
                         alignment: start;
 
-                        // Upper Category Bar (For You, Music, Gaming, Technology, 4K Cinema, Podcasts) + Refresh
+                        // Single-Row Unified Home Bar (Categories + Reset Feed on left, Compact Search + Refresh on right)
                         HorizontalLayout {
-                            height: 36px;
+                            height: 38px;
                             alignment: space-between;
                             spacing: 12px;
 
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: 7px;
                                 alignment: start;
 
                                 for topic-label[t-idx] in ["For You", "Music", "Gaming", "Technology", "4K Cinema", "Podcasts"]: Rectangle {
                                     height: 34px;
-                                    width: Math.max(82px, topic-row.preferred-width);
+                                    width: Math.max(76px, topic-row.preferred-width);
                                     border-radius: 10px;
                                     background: root.active-topic == t-idx ? Theme.accent : (topic-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
                                     border-width: 1px;
@@ -377,8 +377,8 @@ export component AppWindow inherits Window {
                                     topic-row := HorizontalLayout {
                                         width: 100%;
                                         height: 100%;
-                                        padding-left: 14px;
-                                        padding-right: 14px;
+                                        padding-left: 13px;
+                                        padding-right: 13px;
                                         alignment: center;
 
                                         Text {
@@ -390,12 +390,52 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+
+                                if root.watched-count > 0 && root.active-topic == 0: Rectangle {
+                                    height: 34px;
+                                    width: 92px;
+                                    border-radius: 10px;
+                                    background: rst-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+                                    border-width: 1px;
+                                    border-color: Theme.border-hairline;
+
+                                    rst-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.reset-algorithm-cache(); }
+                                    }
+
+                                    Text {
+                                        text: "Reset Feed";
+                                        color: rst-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
 
-                            VerticalLayout {
-                                alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                LineEdit {
+                                    width: 268px;
+                                    height: 34px;
+                                    placeholder-text: "Search YouTube...";
+                                    text <=> root.search-query;
+                                    accepted(q) => {
+                                        if (q != "") {
+                                            root.active-tab = 1;
+                                            root.search-requested(q);
+                                        }
+                                    }
+                                }
+
                                 Rectangle {
-                                    width: 92px;
+                                    width: 36px;
                                     height: 34px;
                                     border-radius: 10px;
                                     background: ref-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
@@ -409,64 +449,18 @@ export component AppWindow inherits Window {
                                         clicked => { root.refresh-home(); }
                                     }
 
-                                    Text {
-                                        text: "Refresh";
-                                        color: Theme.text-primary;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                    Path {
+                                        width: 16px;
+                                        height: 16px;
+                                        x: 10px;
+                                        y: 9px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M 20 12 A 8 8 0 1 1 17.6 6.3 M 20 4 L 20 9 L 15 9";
+                                        stroke: ref-ta.has-hover ? Theme.text-primary : Theme.text-secondary;
+                                        stroke-width: 2px;
+                                        fill: transparent;
                                     }
-                                }
-                            }
-                        }
-
-                        // Direct Search Bar right below the category strip
-                        HorizontalLayout {
-                            height: 40px;
-                            spacing: 10px;
-
-                            LineEdit {
-                                placeholder-text: "Search YouTube videos, channels, or Shorts...";
-                                text <=> root.search-query;
-                                horizontal-stretch: 1;
-                                accepted(q) => {
-                                    if (q != "") {
-                                        root.active-tab = 1;
-                                        root.search-requested(q);
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                width: 104px;
-                                height: 40px;
-                                border-radius: Theme.radius-sm;
-                                background: home-search-ta.has-hover ? Theme.accent : Theme.accent-soft;
-                                border-width: 1px;
-                                border-color: Theme.accent;
-
-                                home-search-ta := TouchArea {
-                                    width: 100%;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        if (root.search-query != "") {
-                                            root.active-tab = 1;
-                                            root.search-requested(root.search-query);
-                                        } else {
-                                            root.active-tab = 1;
-                                        }
-                                    }
-                                }
-
-                                Text {
-                                    text: "Search";
-                                    color: #ffffff;
-                                    font-size: 13px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
                                 }
                             }
                         }

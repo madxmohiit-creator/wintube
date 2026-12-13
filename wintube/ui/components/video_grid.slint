@@ -14,10 +14,10 @@ component VideoTile inherits Rectangle {
     property <bool> is-hovered: card-ta.has-hover || ch-ta.has-hover || pl-btn.has-hover || dl-btn.has-hover;
 
     min-width: 240px;
-    height: 274px;
+    height: 280px;
     y: root.is-hovered ? 0px : 5px;
     horizontal-stretch: 1;
-    border-radius: Theme.radius-md;
+    border-radius: 16px;
     background: root.is-hovered ? Theme.surface-elevated : Theme.surface-glass;
     border-width: 1px;
     border-color: root.is-hovered ? Theme.accent : Theme.border-hairline;
@@ -44,7 +44,7 @@ component VideoTile inherits Rectangle {
         spacing: 0px;
 
         Rectangle {
-            height: 170px;
+            height: 174px;
             background: #0d1018;
             clip: true;
 
@@ -80,17 +80,17 @@ component VideoTile inherits Rectangle {
         }
 
         VerticalLayout {
-            padding: 12px;
+            padding: 13px;
             spacing: 8px;
             vertical-stretch: 1;
             alignment: space-between;
 
             Text {
-                height: 38px;
+                height: 40px;
                 text: root.item.title;
                 color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 600;
+                font-size: 14px;
+                font-weight: 700;
                 wrap: word-wrap;
                 overflow: elide;
             }
@@ -283,17 +283,17 @@ export component DynamicVideoGrid inherits VerticalLayout {
     }
 
     for row-idx in Math.ceil(root.items.length / Math.max(1, root.columns)): HorizontalLayout {
-        height: 282px;
+        height: 288px;
         spacing: 16px;
 
         for col-idx in Math.max(1, root.columns): Rectangle {
             horizontal-stretch: 1;
-            height: 282px;
+            height: 288px;
             background: transparent;
 
             if (row-idx * Math.max(1, root.columns) + col-idx) < root.items.length: VideoTile {
                 width: 100%;
-                height: 274px;
+                height: 280px;
                 item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
                 play(id) => { root.play-video(id); }
                 download-hold-start(id, ax, atop, abot) => { root.download-hold-start(id, ax, atop, abot); }

@@ -484,13 +484,31 @@ impl InnerTubeClient {
             }
         }
 
-        if out.len() < 8 {
-            if let Ok(fallback) = self.search("4k nature technology music documentary").await {
-                for v in fallback {
-                    if seen.insert(v.id.clone()) {
-                        out.push(v);
-                        if out.len() >= 30 {
-                            break;
+        if out.len() < 12 {
+            let seed_queries = [
+                "trending videos today",
+                "technology review",
+                "popular music videos",
+                "gaming highlights",
+            ];
+            let batches: Vec<Vec<VideoMetadata>> = stream::iter(
+                seed_queries
+                    .into_iter()
+                    .map(|q: &'static str| async move { self.search(q).await.unwrap_or_default() }),
+            )
+            .buffered(4)
+            .collect()
+            .await;
+
+            // Round-robin interleave across topics so the Home feed feels diverse and lively
+            for round in 0..8 {
+                for batch in &batches {
+                    if let Some(v) = batch.get(round) {
+                        if seen.insert(v.id.clone()) {
+                            out.push(v.clone());
+                            if out.len() >= 28 {
+                                return Ok(out);
+                            }
                         }
                     }
                 }
@@ -1113,6 +1131,9 @@ impl InnerTubeClient {
                                 label,
                                 language: lang,
                                 is_original,
+                                content_length: f["contentLength"]
+                                    .as_str()
+                                    .and_then(|s| s.parse().ok()),
                                 url: u.clone(),
                             });
                         }
@@ -1172,6 +1193,7 @@ impl InnerTubeClient {
                                 },
                                 language: t.language,
                                 is_original: t.is_original,
+                                content_length: None,
                                 url: t.uri,
                             });
                         }

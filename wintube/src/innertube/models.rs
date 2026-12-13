@@ -36,6 +36,7 @@ pub struct AudioTrackOption {
     pub label: String,
     pub language: String,
     pub is_original: bool,
+    pub content_length: Option<u64>,
     pub url: String,
 }
 

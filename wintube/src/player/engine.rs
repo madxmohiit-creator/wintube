@@ -52,6 +52,8 @@ pub enum PlayerCommand {
     LoadSource {
         video_url: Option<String>,
         audio_url: Option<String>,
+        video_len: Option<u64>,
+        audio_len: Option<u64>,
         user_agent: String,
         title: String,
     },
@@ -471,6 +473,8 @@ impl VideoEngine {
                     PlayerCommand::LoadSource {
                         video_url,
                         audio_url,
+                        video_len,
+                        audio_len,
                         user_agent,
                         title,
                     } => {
@@ -517,6 +521,7 @@ impl VideoEngine {
                                 &rt_loader,
                                 http.clone(),
                                 v_url.clone(),
+                                video_len,
                                 user_agent.clone(),
                                 buf.clone(),
                                 load_stop.clone(),
@@ -531,6 +536,7 @@ impl VideoEngine {
                                     &rt_loader,
                                     http.clone(),
                                     a_url.clone(),
+                                    audio_len,
                                     user_agent.clone(),
                                     buf.clone(),
                                     load_stop.clone(),
@@ -756,10 +762,16 @@ fn spawn_media_loader(
     rt: &Arc<Runtime>,
     http: Client,
     source: String,
+    known_len: Option<u64>,
     user_agent: String,
     buf: Arc<GrowingMediaBuffer>,
     stop: Arc<AtomicBool>,
 ) {
+    if let Some(len) = known_len {
+        if len > 0 {
+            buf.set_total_len(len);
+        }
+    }
     if !source.starts_with("http://") && !source.starts_with("https://") {
         rt.spawn(async move {
             match tokio::fs::read(&source).await {
@@ -890,7 +902,7 @@ fn spawn_media_loader(
         const STREAM_CHUNK: u64 = 4_194_304;
 
         let mut offset: u64 = 0;
-        let mut total_size: Option<u64> = None;
+        let mut total_size: Option<u64> = known_len.filter(|&l| l > 0);
         let mut staging: Vec<u8> = Vec::with_capacity(131_072);
         let mut retries: u32 = 0;
         let mut prefer_plain = !is_googlevideo;

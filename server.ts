@@ -607,8 +607,9 @@ async function createServer() {
     const seen = new Set<string>();
 
     try {
+      const isDefaultHome = !rawTopic || rawTopic === 'all';
       const fallbackQuery =
-        rawTopic && rawTopic !== 'all' && rawTopic.length <= 60 ? rawTopic : '4k nature technology music documentary';
+        !isDefaultHome && rawTopic.length <= 60 ? rawTopic : 'trending videos today';
 
       if (Date.now() >= innerTubePostBlockedUntil) {
         try {
@@ -624,7 +625,7 @@ async function createServer() {
             },
           };
 
-          if (!rawTopic || rawTopic === 'all') {
+          if (isDefaultHome) {
             for (const browseId of ['FEwhat_to_watch', 'FEtrending']) {
               try {
                 const data = await postInnerTube(
@@ -642,7 +643,7 @@ async function createServer() {
             }
           }
 
-          if (videos.length < 8) {
+          if (videos.length < 8 && !isDefaultHome) {
             try {
               const data = await postInnerTube(
                 'search',
@@ -662,9 +663,44 @@ async function createServer() {
       }
 
       if (videos.length < 8) {
-        const searchPath = `/results?search_query=${encodeURIComponent(fallbackQuery)}`;
-        const webData = await fetchPublicWebJson(searchPath, 'var ytInitialData');
-        extractVideoRenderers(webData, videos, seen, 30);
+        if (isDefaultHome) {
+          const seedQueries = [
+            'trending videos today',
+            'technology review',
+            'popular music videos',
+            'gaming highlights',
+          ];
+          const batches = await Promise.all(
+            seedQueries.map(async (q) => {
+              const batch: ParsedVideoResult[] = [];
+              const localSeen = new Set<string>();
+              try {
+                const webData = await fetchPublicWebJson(
+                  `/results?search_query=${encodeURIComponent(q)}`,
+                  'var ytInitialData'
+                );
+                extractVideoRenderers(webData, batch, localSeen, 10);
+              } catch {
+                // skip failed seed
+              }
+              return batch;
+            })
+          );
+          for (let r = 0; r < 8 && videos.length < 28; r++) {
+            for (const batch of batches) {
+              const item = batch[r];
+              if (item && !seen.has(item.id)) {
+                seen.add(item.id);
+                videos.push(item);
+                if (videos.length >= 28) break;
+              }
+            }
+          }
+        } else {
+          const searchPath = `/results?search_query=${encodeURIComponent(fallbackQuery)}`;
+          const webData = await fetchPublicWebJson(searchPath, 'var ytInitialData');
+          extractVideoRenderers(webData, videos, seen, 30);
+        }
       }
 
       res.json({ videos });

@@ -249,6 +249,8 @@ fn main() -> Result<()> {
                         let _ = player_tx.send(PlayerCommand::LoadSource {
                             video_url: v_src,
                             audio_url: a_src,
+                            video_len: None,
+                            audio_len: None,
                             user_agent: String::new(),
                             title: dl.title.clone(),
                         });
@@ -333,6 +335,7 @@ fn main() -> Result<()> {
                 let chosen_video_is_progressive =
                     chosen_video.map(|f| f.is_progressive).unwrap_or(false);
                 let chosen_video_url = chosen_video.and_then(|f| f.url.clone());
+                let chosen_video_len = chosen_video.and_then(|f| f.content_length);
                 let chosen_itag = chosen_video.map(|f| f.itag as i32).unwrap_or(0);
                 let chosen_quality_label = chosen_video
                     .map(|f| f.quality_label.clone())
@@ -343,6 +346,11 @@ fn main() -> Result<()> {
                     None
                 } else {
                     player_info.audio_tracks.first().map(|t| t.url.clone())
+                };
+                let chosen_audio_len = if chosen_video_is_progressive {
+                    None
+                } else {
+                    player_info.audio_tracks.first().and_then(|t| t.content_length)
                 };
                 let chosen_audio_label = player_info
                     .audio_tracks
@@ -416,6 +424,8 @@ fn main() -> Result<()> {
                     let _ = player_tx.send(PlayerCommand::LoadSource {
                         video_url: chosen_video_url,
                         audio_url: chosen_audio_url,
+                        video_len: chosen_video_len,
+                        audio_len: chosen_audio_len,
                         user_agent: player_info.user_agent.clone(),
                         title: cached_meta.title.clone(),
                     });
@@ -728,18 +738,23 @@ fn main() -> Result<()> {
                                     *u = Some(url.clone());
                                 }
                                 let aud_idx = active_aud_idx.lock().map(|g| *g).unwrap_or(0);
-                                let audio_url = if fmt.is_progressive && aud_idx == 0 {
-                                    None
+                                let (audio_url, audio_len) = if fmt.is_progressive && aud_idx == 0 {
+                                    (None, None)
                                 } else {
-                                    manifest
+                                    let tr = manifest
                                         .audio_tracks
                                         .get(aud_idx)
-                                        .or_else(|| manifest.audio_tracks.first())
-                                        .map(|t| t.url.clone())
+                                        .or_else(|| manifest.audio_tracks.first());
+                                    (
+                                        tr.map(|t| t.url.clone()),
+                                        tr.and_then(|t| t.content_length),
+                                    )
                                 };
                                 let _ = tx.send(PlayerCommand::LoadSource {
                                     video_url: Some(url.clone()),
                                     audio_url,
+                                    video_len: fmt.content_length,
+                                    audio_len,
                                     user_agent: manifest.user_agent.clone(),
                                     title: app.get_current_video().title.to_string(),
                                 });
@@ -781,6 +796,8 @@ fn main() -> Result<()> {
                             let _ = tx.send(PlayerCommand::LoadSource {
                                 video_url: current_vid,
                                 audio_url: Some(track.url.clone()),
+                                video_len: None,
+                                audio_len: track.content_length,
                                 user_agent: manifest.user_agent.clone(),
                                 title: app.get_current_video().title.to_string(),
                             });
