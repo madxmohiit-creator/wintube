@@ -203,6 +203,8 @@ export component DynamicVideoGrid inherits VerticalLayout {
     in property <[VideoCardData]> items;
     in property <bool> is-loading: false;
     in property <string> empty-message: "Search or refresh to load videos from YouTube.";
+    in property <bool> show-retry: true;
+    in property <string> retry-label: "Retry Feed";
     in property <int> columns: 4;
 
     callback play-video(string);
@@ -249,11 +251,11 @@ export component DynamicVideoGrid inherits VerticalLayout {
                 horizontal-alignment: center;
             }
 
-            HorizontalLayout {
+            if root.show-retry: HorizontalLayout {
                 alignment: center;
 
                 Rectangle {
-                    width: 120px;
+                    width: 128px;
                     height: 36px;
                     border-radius: Theme.radius-sm;
                     background: retry-ta.has-hover ? Theme.accent : Theme.accent-soft;
@@ -268,7 +270,7 @@ export component DynamicVideoGrid inherits VerticalLayout {
                     }
 
                     Text {
-                        text: "Retry Feed";
+                        text: root.retry-label;
                         color: #ffffff;
                         font-size: 13px;
                         font-weight: 600;

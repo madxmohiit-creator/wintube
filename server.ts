@@ -981,9 +981,10 @@ async function createServer() {
                 context: {
                   client: {
                     clientName: 'ANDROID_VR',
-                    clientVersion: '1.65.10',
+                    clientVersion: '1.60.19',
                     deviceMake: 'Oculus',
                     deviceModel: 'Quest 3',
+                    androidSdkVersion: 32,
                     osName: 'Android',
                     osVersion: '12L',
                     hl: 'en',
@@ -994,9 +995,9 @@ async function createServer() {
                 contentCheckOk: true,
                 racyCheckOk: true,
               },
-              'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user) gzip',
+              'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
               '28',
-              '1.65.10'
+              '1.60.19'
             );
           } catch {
             data = await postInnerTube(

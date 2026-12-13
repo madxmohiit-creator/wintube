@@ -255,8 +255,9 @@ impl DownloadManager {
             let _ = tokio::fs::remove_file(&companion_audio_path).await;
 
             // Download primary stream (progress 0.0 -> 0.88 if companion audio also needed, else 0.0 -> 1.0)
-            let primary_weight = if companion_audio_url.is_some() { 0.88 } else { 1.0 };
-            let primary_bytes = match download_stream_to_file(
+            let mut active_companion_audio = companion_audio_url;
+            let primary_weight = if active_companion_audio.is_some() { 0.88 } else { 1.0 };
+            let primary_res = download_stream_to_file(
                 &client,
                 &stream_url,
                 &manifest.user_agent,
@@ -271,8 +272,9 @@ impl DownloadManager {
                 &paused_map,
                 &cancelled_set,
             )
-            .await
-            {
+            .await;
+
+            let primary_bytes = match primary_res {
                 Ok(bytes) => bytes,
                 Err(DownloadOutcome::Cancelled) => {
                     let _ = tokio::fs::remove_file(&file_path).await;
@@ -280,19 +282,88 @@ impl DownloadManager {
                     return;
                 }
                 Err(DownloadOutcome::Failed(msg)) => {
-                    let _ = tokio::fs::remove_file(&file_path).await;
-                    record.status = "failed".to_string();
-                    record.speed_text = msg;
-                    let _ = db.upsert_download(&record);
-                    notify_ui_handle(&ui_weak, &db);
-                    return;
+                    // If progressive MP4 returned HTTP 403, automatically fall back to adaptive H.264 MP4 + companion AAC audio
+                    let fallback_adaptive = if !wants_audio_only && active_companion_audio.is_none() {
+                        manifest
+                            .formats
+                            .iter()
+                            .filter(|f| {
+                                !f.is_progressive
+                                    && f.url.is_some()
+                                    && f.mime_type.contains("video/mp4")
+                                    && f.codecs.contains("avc1")
+                            })
+                            .min_by_key(|f| {
+                                (f.height.unwrap_or(480) as i32 - target_height as i32)
+                                    .unsigned_abs()
+                            })
+                    } else {
+                        None
+                    };
+
+                    if let Some(alt_fmt) = fallback_adaptive {
+                        if let Some(alt_url) = alt_fmt.url.clone() {
+                            record.quality = alt_fmt.quality_label.clone();
+                            record.speed_text = "Switching to adaptive MP4...".to_string();
+                            let _ = db.upsert_download(&record);
+                            notify_ui_handle(&ui_weak, &db);
+                            active_companion_audio =
+                                manifest.audio_tracks.first().map(|t| t.url.clone());
+                            match download_stream_to_file(
+                                &client,
+                                &alt_url,
+                                &manifest.user_agent,
+                                &file_path,
+                                alt_fmt.content_length,
+                                &id,
+                                &mut record,
+                                0.0,
+                                0.88,
+                                &db,
+                                &ui_weak,
+                                &paused_map,
+                                &cancelled_set,
+                            )
+                            .await
+                            {
+                                Ok(bytes) => bytes,
+                                Err(DownloadOutcome::Cancelled) => {
+                                    let _ = tokio::fs::remove_file(&file_path).await;
+                                    let _ = tokio::fs::remove_file(&companion_audio_path).await;
+                                    return;
+                                }
+                                Err(DownloadOutcome::Failed(msg2)) => {
+                                    let _ = tokio::fs::remove_file(&file_path).await;
+                                    record.status = "failed".to_string();
+                                    record.speed_text = msg2;
+                                    let _ = db.upsert_download(&record);
+                                    notify_ui_handle(&ui_weak, &db);
+                                    return;
+                                }
+                            }
+                        } else {
+                            let _ = tokio::fs::remove_file(&file_path).await;
+                            record.status = "failed".to_string();
+                            record.speed_text = msg;
+                            let _ = db.upsert_download(&record);
+                            notify_ui_handle(&ui_weak, &db);
+                            return;
+                        }
+                    } else {
+                        let _ = tokio::fs::remove_file(&file_path).await;
+                        record.status = "failed".to_string();
+                        record.speed_text = msg;
+                        let _ = db.upsert_download(&record);
+                        notify_ui_handle(&ui_weak, &db);
+                        return;
+                    }
                 }
             };
 
             let mut total_saved_bytes = primary_bytes;
 
             // Download companion AAC audio stream for adaptive MP4 videos
-            if let Some(aud_url) = companion_audio_url {
+            if let Some(aud_url) = active_companion_audio {
                 record.speed_text = "Saving audio track...".to_string();
                 let _ = db.upsert_download(&record);
                 notify_ui_handle(&ui_weak, &db);
@@ -415,15 +486,16 @@ async fn download_stream_to_file(
         .await
         .map_err(|_| DownloadOutcome::Failed("Cannot write to Videos\\WinTube".to_string()))?;
 
-    // Plain continuous GET from byte 0 avoids YouTube HTTP 403s on Range headers and downloads
-    // at full wire speed; automatically resumes with `&range=` if TCP drops mid-transfer.
-    const RESUME_CHUNK: u64 = 6_291_456;
+    // Use YouTube's native `&range=` chunks on googlevideo.com (bypasses plain-GET adaptive
+    // throttling and HTTP 403s, runs at full wire speed, resumes cleanly on TCP drop).
+    const CHUNK_SIZE: u64 = 4_194_304;
     let is_googlevideo = stream_url.contains("googlevideo.com");
     let mut offset: u64 = 0;
     let mut total_bytes: Option<u64> = known_len;
     let mut last_ui_push = Instant::now();
     let started_at = Instant::now();
     let mut retries: u32 = 0;
+    let mut prefer_plain = !is_googlevideo;
 
     loop {
         if cancelled_set
@@ -441,7 +513,17 @@ async fn download_stream_to_file(
             }
         }
 
-        let using_plain_get = offset == 0 && retries == 0;
+        let using_plain_get = prefer_plain && offset == 0;
+        let expected_chunk_len: Option<u64> = if using_plain_get {
+            None
+        } else {
+            let end = match total_bytes {
+                Some(total) if total > 0 => (offset + CHUNK_SIZE - 1).min(total - 1),
+                _ => offset + CHUNK_SIZE - 1,
+            };
+            Some(end - offset + 1)
+        };
+
         let req = if using_plain_get {
             client
                 .http_client()
@@ -449,10 +531,7 @@ async fn download_stream_to_file(
                 .header("User-Agent", user_agent)
                 .timeout(Duration::from_secs(180))
         } else if is_googlevideo {
-            let end = match total_bytes {
-                Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
-                _ => offset + RESUME_CHUNK - 1,
-            };
+            let end = offset + expected_chunk_len.unwrap_or(CHUNK_SIZE) - 1;
             let sep = if stream_url.contains('?') { '&' } else { '?' };
             let chunk_url = format!("{stream_url}{sep}range={offset}-{end}");
             client
@@ -461,10 +540,7 @@ async fn download_stream_to_file(
                 .header("User-Agent", user_agent)
                 .timeout(Duration::from_secs(90))
         } else {
-            let end = match total_bytes {
-                Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
-                _ => offset + RESUME_CHUNK - 1,
-            };
+            let end = offset + expected_chunk_len.unwrap_or(CHUNK_SIZE) - 1;
             client
                 .http_client()
                 .get(stream_url)
@@ -489,8 +565,8 @@ async fn download_stream_to_file(
 
         let status = response.status();
         if !status.is_success() && status.as_u16() != 206 {
-            if offset == 0 && is_googlevideo && retries == 0 {
-                retries += 1;
+            if offset == 0 && is_googlevideo && !prefer_plain {
+                prefer_plain = true;
                 continue;
             }
             return Err(DownloadOutcome::Failed(format!(
@@ -519,6 +595,7 @@ async fn download_stream_to_file(
 
         let mut stream = response.bytes_stream();
         let mut got_this_req: u64 = 0;
+        let mut stream_err = false;
 
         while let Some(chunk_res) = stream.next().await {
             if cancelled_set
@@ -578,7 +655,7 @@ async fn download_stream_to_file(
                     }
                 }
                 Err(_) => {
-                    // Break inner stream loop; outer loop will resume cleanly via &range= from `offset`
+                    stream_err = true;
                     retries += 1;
                     if retries >= 5 {
                         return Err(DownloadOutcome::Failed(
@@ -597,8 +674,14 @@ async fn download_stream_to_file(
             if offset >= total {
                 break;
             }
-        } else if using_plain_get {
+        } else if using_plain_get && !stream_err {
             break;
+        } else if !stream_err {
+            if let Some(exp) = expected_chunk_len {
+                if got_this_req < exp {
+                    break;
+                }
+            }
         }
     }
 

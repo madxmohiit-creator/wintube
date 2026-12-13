@@ -882,16 +882,18 @@ fn spawn_media_loader(
         }
     });
 
-    // Primary stream loader: single continuous plain GET first (avoids Range-header HTTP 403),
-    // automatically resuming via YouTube `&range=` query parameter if the stream disconnects early.
+    // Primary stream loader: uses YouTube's native `&range=` chunks on googlevideo.com
+    // (bypasses plain-GET adaptive throttling and HTTP 403s, delivers full wire speed from byte 0),
+    // with automatic plain-GET fallback and exact EOF detection.
     rt.spawn(async move {
         let is_googlevideo = source.contains("googlevideo.com");
-        const RESUME_CHUNK: u64 = 8_388_608;
+        const STREAM_CHUNK: u64 = 4_194_304;
 
         let mut offset: u64 = 0;
         let mut total_size: Option<u64> = None;
         let mut staging: Vec<u8> = Vec::with_capacity(131_072);
         let mut retries: u32 = 0;
+        let mut prefer_plain = !is_googlevideo;
 
         while !stop.load(Ordering::Relaxed) {
             if let Some(total) = total_size {
@@ -900,22 +902,24 @@ fn spawn_media_loader(
                 }
             }
 
-            // Offset 0: plain continuous GET (zero Range header -> fastest startup + zero 403).
-            // Offset > 0 (resume after TCP drop): native `&range=` query param on googlevideo.com.
-            let using_plain_get = offset == 0;
+            let using_plain_get = prefer_plain && offset == 0;
+            let expected_chunk_len: Option<u64> = if using_plain_get {
+                None
+            } else {
+                let end = match total_size {
+                    Some(total) if total > 0 => (offset + STREAM_CHUNK - 1).min(total - 1),
+                    _ => offset + STREAM_CHUNK - 1,
+                };
+                Some(end - offset + 1)
+            };
+
             let mut req = if using_plain_get {
                 http.get(&source)
             } else if is_googlevideo {
-                let end = match total_size {
-                    Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
-                    _ => offset + RESUME_CHUNK - 1,
-                };
+                let end = offset + expected_chunk_len.unwrap_or(STREAM_CHUNK) - 1;
                 http.get(build_range_url(&source, offset, end))
             } else {
-                let end = match total_size {
-                    Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
-                    _ => offset + RESUME_CHUNK - 1,
-                };
+                let end = offset + expected_chunk_len.unwrap_or(STREAM_CHUNK) - 1;
                 http.get(&source)
                     .header("Range", format!("bytes={offset}-{end}"))
             };
@@ -928,7 +932,7 @@ fn spawn_media_loader(
                 Ok(r) => r,
                 Err(err) => {
                     retries += 1;
-                    if offset == 0 && retries >= 2 {
+                    if offset == 0 && retries >= 3 {
                         buf.mark_failed(format!("Network error: {err}"));
                         return;
                     }
@@ -942,46 +946,10 @@ fn spawn_media_loader(
 
             let status = resp.status();
             if !status.is_success() && status.as_u16() != 206 {
-                // If plain GET failed at offset 0 on googlevideo, retry once with native `&range=`
-                if offset == 0 && is_googlevideo && retries == 0 {
-                    retries += 1;
-                    let ranged = build_range_url(&source, 0, RESUME_CHUNK - 1);
-                    let mut r2 = http.get(&ranged);
-                    if !user_agent.is_empty() {
-                        r2 = r2.header("User-Agent", &user_agent);
-                    }
-                    if let Ok(resp2) = r2.send().await {
-                        if resp2.status().is_success() || resp2.status().as_u16() == 206 {
-                            let mut st2 = resp2.bytes_stream();
-                            let mut got2: u64 = 0;
-                            staging.clear();
-                            while let Some(item) = st2.next().await {
-                                if stop.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                if let Ok(bytes) = item {
-                                    if !bytes.is_empty() {
-                                        got2 += bytes.len() as u64;
-                                        staging.extend_from_slice(&bytes);
-                                        if staging.len() >= 16_384 {
-                                            buf.append(&staging);
-                                            staging.clear();
-                                        }
-                                    }
-                                } else {
-                                    break;
-                                }
-                            }
-                            if !staging.is_empty() {
-                                buf.append(&staging);
-                                staging.clear();
-                            }
-                            offset += got2;
-                            if got2 > 0 {
-                                continue;
-                            }
-                        }
-                    }
+                // If ranged request failed at offset 0 on googlevideo, fall back once to plain GET
+                if offset == 0 && is_googlevideo && !prefer_plain {
+                    prefer_plain = true;
+                    continue;
                 }
                 if offset == 0 {
                     buf.mark_failed(format!("Stream rejected (HTTP {})", status.as_u16()));
@@ -1009,6 +977,7 @@ fn spawn_media_loader(
 
             let mut stream = resp.bytes_stream();
             let mut got_this_req: u64 = 0;
+            let mut stream_err = false;
             staging.clear();
 
             while let Some(item) = stream.next().await {
@@ -1032,7 +1001,10 @@ fn spawn_media_loader(
                             }
                         }
                     }
-                    Err(_) => break,
+                    Err(_) => {
+                        stream_err = true;
+                        break;
+                    }
                 }
             }
 
@@ -1043,7 +1015,7 @@ fn spawn_media_loader(
 
             offset += got_this_req;
 
-            // If we got all bytes (or unknown total and plain GET finished cleanly), we're done
+            // If we got all bytes (or cleanly received a short final range chunk), we're done
             if got_this_req == 0 {
                 break;
             }
@@ -1051,8 +1023,16 @@ fn spawn_media_loader(
                 if offset >= total {
                     break;
                 }
-            } else if using_plain_get {
+            } else if using_plain_get && !stream_err {
+                buf.set_total_len(offset);
                 break;
+            } else if !stream_err {
+                if let Some(exp) = expected_chunk_len {
+                    if got_this_req < exp {
+                        buf.set_total_len(offset);
+                        break;
+                    }
+                }
             }
         }
 

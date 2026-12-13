@@ -4,6 +4,7 @@ import { DownloadItemData } from "../types.slint";
 export component DownloadManagerView inherits VerticalLayout {
     in property <[DownloadItemData]> downloads;
     callback pause-resume(string);
+    callback retry-download(string, string, string);
     callback cancel-download(string);
     callback play-offline(string);
 
@@ -88,7 +89,30 @@ export component DownloadManagerView inherits VerticalLayout {
                             }
                         }
 
-                        if item.status != "completed": Rectangle {
+                        if item.status == "failed": Rectangle {
+                            width: 82px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: retry-dl-ta.has-hover ? Theme.accent : Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            retry-dl-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.retry-download(item.id, item.video-id, item.quality); }
+                            }
+                            Text {
+                                text: "Retry";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if item.status != "completed" && item.status != "failed": Rectangle {
                             width: 82px;
                             height: 32px;
                             border-radius: 8px;
@@ -141,7 +165,7 @@ export component DownloadManagerView inherits VerticalLayout {
                     width: parent.width * Math.clamp(item.progress, 0.0, 1.0);
                     height: 100%;
                     border-radius: 3px;
-                    background: item.status == "completed" ? #10b981 : Theme.accent;
+                    background: item.status == "completed" ? #10b981 : (item.status == "failed" ? #ef4444 : Theme.accent);
                     animate width { duration: 180ms; }
                 }
             }

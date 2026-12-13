@@ -1,16 +1,25 @@
 import { Theme } from "../theme.slint";
 
-// GTA-Style 6-Wedge Circular Radial Download Wheel
+// GTA-Style 6-Wedge Circular Radial Download Wheel with Smooth Radial Bloom Animation
 // Hold on any Download button -> Flick in any compass direction -> Release to download immediately
 // 0: Top (1080p), 1: Top-Right (4K), 2: Bottom-Right (720p),
 // 3: Bottom (480p), 4: Bottom-Left (360p), 5: Top-Left (Audio)
 export component DownloadQualityBubble inherits Rectangle {
+    in property <bool> open: false;
     in property <string> video-id: "";
     in-out property <int> hover-index: -1; // -1 = center cancel dead-zone, 0..5 = radial wedges
     in property <bool> holding: false;
 
     callback select-quality(string, string);
     callback close-wheel();
+
+    // Smooth GTA-style radial bloom from center button out to 256px
+    property <length> wheel-size: root.open ? 256px : 92px;
+    animate wheel-size { duration: 210ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+    property <float> scale-f: root.wheel-size / 256px;
+    property <float> label-opacity: root.open ? 1.0 : 0.0;
+    animate label-opacity { duration: 180ms; easing: ease-out; }
 
     property <string> active-short: root.hover-index == 0 ? "1080p"
         : root.hover-index == 1 ? "4K"
@@ -59,19 +68,26 @@ export component DownloadQualityBubble inherits Rectangle {
         return 5;
     }
 
-    width: 256px;
-    height: 256px;
-    border-radius: 128px;
+    width: root.wheel-size;
+    height: root.wheel-size;
+    border-radius: root.wheel-size / 2;
+    opacity: root.open ? 1.0 : 0.0;
+    visible: self.opacity > 0.01;
     background: #080c1496;
     backdrop-blur: 24px;
+    border-width: 1px;
+    border-color: root.hover-index >= 0 ? Theme.accent : #ffffff24;
     drop-shadow-blur: 32px;
     drop-shadow-color: #000000c8;
     drop-shadow-offset-y: 12px;
 
+    animate opacity { duration: 150ms; easing: ease-out; }
+    animate border-color { duration: 140ms; easing: ease-out; }
+
     // Wedge 0: Top (1080p)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 70.93 22.44 A 120 120 0 0 1 185.07 22.44 L 150.35 86.66 A 47 47 0 0 0 105.65 86.66 Z";
@@ -81,8 +97,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 0: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 70.93 22.44 A 120 120 0 0 1 185.07 22.44";
@@ -93,8 +109,8 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Wedge 1: Top-Right (4K)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 190.88 25.79 A 120 120 0 0 1 247.95 124.65 L 174.98 126.69 A 47 47 0 0 0 152.63 87.97 Z";
@@ -104,8 +120,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 1: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 190.88 25.79 A 120 120 0 0 1 247.95 124.65";
@@ -116,8 +132,8 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Wedge 2: Bottom-Right (720p)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 247.95 131.35 A 120 120 0 0 1 190.88 230.21 L 152.63 168.03 A 47 47 0 0 0 174.98 129.31 Z";
@@ -127,8 +143,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 2: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 247.95 131.35 A 120 120 0 0 1 190.88 230.21";
@@ -139,8 +155,8 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Wedge 3: Bottom (480p)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 185.07 233.56 A 120 120 0 0 1 70.93 233.56 L 105.65 169.34 A 47 47 0 0 0 150.35 169.34 Z";
@@ -150,8 +166,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 3: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 185.07 233.56 A 120 120 0 0 1 70.93 233.56";
@@ -162,8 +178,8 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Wedge 4: Bottom-Left (360p)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 65.12 230.21 A 120 120 0 0 1 8.05 131.35 L 81.02 129.31 A 47 47 0 0 0 103.37 168.03 Z";
@@ -173,8 +189,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 4: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 65.12 230.21 A 120 120 0 0 1 8.05 131.35";
@@ -185,8 +201,8 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Wedge 5: Top-Left (Audio)
     Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 8.05 124.65 A 120 120 0 0 1 65.12 25.79 L 103.37 87.97 A 47 47 0 0 0 81.02 126.69 Z";
@@ -196,8 +212,8 @@ export component DownloadQualityBubble inherits Rectangle {
         animate fill { duration: 100ms; easing: ease-out; }
     }
     if root.hover-index == 5: Path {
-        width: 256px;
-        height: 256px;
+        width: 100%;
+        height: 100%;
         viewbox-width: 256;
         viewbox-height: 256;
         commands: "M 8.05 124.65 A 120 120 0 0 1 65.12 25.79";
@@ -206,13 +222,14 @@ export component DownloadQualityBubble inherits Rectangle {
         stroke-width: 2.8px;
     }
 
-    // Wedge Labels positioned at exact polar centers
-    // 0: Top (128, 44) -> 1080p
+    // Wedge Labels fly radially outward from the center as the wheel blooms open
+    // 0: Top -> 1080p
     VerticalLayout {
-        x: 96px;
-        y: 28px;
+        x: root.width / 2 - 32px;
+        y: root.height / 2 - 84px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -231,12 +248,13 @@ export component DownloadQualityBubble inherits Rectangle {
         }
     }
 
-    // 1: Top-Right (200.7, 86) -> 4K
+    // 1: Top-Right -> 4K
     VerticalLayout {
-        x: 169px;
-        y: 70px;
+        x: root.width / 2 + 72.7px * root.scale-f - 32px;
+        y: root.height / 2 - 42px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -255,12 +273,13 @@ export component DownloadQualityBubble inherits Rectangle {
         }
     }
 
-    // 2: Bottom-Right (200.7, 170) -> 720p
+    // 2: Bottom-Right -> 720p
     VerticalLayout {
-        x: 169px;
-        y: 154px;
+        x: root.width / 2 + 72.7px * root.scale-f - 32px;
+        y: root.height / 2 + 42px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -279,12 +298,13 @@ export component DownloadQualityBubble inherits Rectangle {
         }
     }
 
-    // 3: Bottom (128, 212) -> 480p
+    // 3: Bottom -> 480p
     VerticalLayout {
-        x: 96px;
-        y: 196px;
+        x: root.width / 2 - 32px;
+        y: root.height / 2 + 84px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -303,12 +323,13 @@ export component DownloadQualityBubble inherits Rectangle {
         }
     }
 
-    // 4: Bottom-Left (55.3, 170) -> 360p
+    // 4: Bottom-Left -> 360p
     VerticalLayout {
-        x: 23px;
-        y: 154px;
+        x: root.width / 2 - 72.7px * root.scale-f - 32px;
+        y: root.height / 2 + 42px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -327,12 +348,13 @@ export component DownloadQualityBubble inherits Rectangle {
         }
     }
 
-    // 5: Top-Left (55.3, 86) -> Audio
+    // 5: Top-Left -> Audio
     VerticalLayout {
-        x: 23px;
-        y: 70px;
+        x: root.width / 2 - 72.7px * root.scale-f - 32px;
+        y: root.height / 2 - 42px * root.scale-f - 16px;
         width: 64px;
         height: 32px;
+        opacity: root.label-opacity;
         alignment: center;
         spacing: 1px;
         Text {
@@ -353,11 +375,11 @@ export component DownloadQualityBubble inherits Rectangle {
 
     // Center GTA Hub (live readout + cancel dead-zone)
     Rectangle {
-        x: 85px;
-        y: 85px;
-        width: 86px;
-        height: 86px;
-        border-radius: 43px;
+        width: 86px * root.scale-f;
+        height: 86px * root.scale-f;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
         background: #0a0e17f2;
         border-width: 1.5px;
         border-color: root.hover-index >= 0 ? Theme.accent : #ffffff36;
@@ -368,6 +390,7 @@ export component DownloadQualityBubble inherits Rectangle {
         VerticalLayout {
             width: 100%;
             height: 100%;
+            opacity: root.label-opacity;
             alignment: center;
             spacing: 2px;
 
@@ -398,28 +421,28 @@ export component DownloadQualityBubble inherits Rectangle {
     }
 
     // Interactive radial click / hover when opened via quick tap
-    if !root.holding: TouchArea {
+    if root.open && !root.holding: TouchArea {
         width: 100%;
         height: 100%;
         mouse-cursor: pointer;
 
         moved => {
             root.hover-index = root.sector-for(
-                (self.mouse-x - 128px) / 1px,
-                (self.mouse-y - 128px) / 1px
+                (self.mouse-x - root.width / 2) / 1px,
+                (self.mouse-y - root.height / 2) / 1px
             );
         }
 
         pointer-event(ev) => {
             if (ev.kind == PointerEventKind.down) {
                 root.hover-index = root.sector-for(
-                    (self.mouse-x - 128px) / 1px,
-                    (self.mouse-y - 128px) / 1px
+                    (self.mouse-x - root.width / 2) / 1px,
+                    (self.mouse-y - root.height / 2) / 1px
                 );
             } else if (ev.kind == PointerEventKind.up) {
                 root.hover-index = root.sector-for(
-                    (self.mouse-x - 128px) / 1px,
-                    (self.mouse-y - 128px) / 1px
+                    (self.mouse-x - root.width / 2) / 1px,
+                    (self.mouse-y - root.height / 2) / 1px
                 );
                 if (root.hover-index >= 0) {
                     root.select-quality(root.video-id, root.quality-code-for(root.hover-index));

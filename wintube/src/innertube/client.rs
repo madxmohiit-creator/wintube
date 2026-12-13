@@ -27,9 +27,11 @@ const IOS_UA: &str =
 const VISIONOS_UA: &str =
     "com.google.ios.youtube/1.02 (RealityDevice17,1; U; CPU visionOS 2_0 like Mac OS X;)";
 const ANDROID_VR_UA: &str =
-    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user) gzip";
+    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const ANDROID_VR_FALLBACK_UA: &str =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const ANDROID_UA: &str =
-    "com.google.android.youtube/19.29.37 (Linux; U; Android 14; Pixel 8) gzip";
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 
 #[derive(Debug, Clone)]
 struct InnerTubeSession {
@@ -822,15 +824,32 @@ impl InnerTubeClient {
             NativeProfile {
                 name: "ANDROID_VR",
                 client_header: "28",
-                version: "1.65.10",
+                version: "1.60.19",
                 ua: ANDROID_VR_UA,
                 client_json: json!({
                     "clientName": "ANDROID_VR",
-                    "clientVersion": "1.65.10",
+                    "clientVersion": "1.60.19",
                     "deviceMake": "Oculus",
                     "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
                     "osName": "Android",
                     "osVersion": "12L",
+                    "hl": "en",
+                    "gl": "US",
+                    "visitorData": visitor_data
+                }),
+            },
+            NativeProfile {
+                name: "ANDROID",
+                client_header: "3",
+                version: "20.10.38",
+                ua: ANDROID_UA,
+                client_json: json!({
+                    "clientName": "ANDROID",
+                    "clientVersion": "20.10.38",
+                    "androidSdkVersion": 34,
+                    "osName": "Android",
+                    "osVersion": "14",
                     "hl": "en",
                     "gl": "US",
                     "visitorData": visitor_data
@@ -871,14 +890,18 @@ impl InnerTubeClient {
                 }),
             },
             NativeProfile {
-                name: "ANDROID",
-                client_header: "3",
-                version: "19.29.37",
-                ua: ANDROID_UA,
+                name: "ANDROID_VR_FALLBACK",
+                client_header: "28",
+                version: "1.65.10",
+                ua: ANDROID_VR_FALLBACK_UA,
                 client_json: json!({
-                    "clientName": "ANDROID",
-                    "clientVersion": "19.29.37",
-                    "androidSdkVersion": 34,
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.65.10",
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12L",
                     "hl": "en",
                     "gl": "US",
                     "visitorData": visitor_data
@@ -922,10 +945,12 @@ impl InnerTubeClient {
                             continue;
                         }
 
-                        // Prefer probing an adaptive H.264 stream (so 720p/1080p also work), else progressive MP4.
-                        let probe_url = ["adaptiveFormats", "formats"]
-                            .iter()
-                            .filter_map(|k| json_val["streamingData"][k].as_array())
+                        // Probe the progressive H.264 MP4 stream FIRST if present (some newer clients
+                        // return HTTP 200 on adaptive but HTTP 403 on progressive itag=18), otherwise
+                        // probe the adaptive H.264 MP4 stream (e.g. for IOS which has no progressive).
+                        let prog_probe = json_val["streamingData"]["formats"]
+                            .as_array()
+                            .into_iter()
                             .flatten()
                             .find(|f| {
                                 f["url"].as_str().is_some()
@@ -934,20 +959,33 @@ impl InnerTubeClient {
                                         .map(|m| m.contains("video/mp4") && m.contains("avc1"))
                                         .unwrap_or(false)
                             })
-                            .or_else(|| {
-                                ["formats", "adaptiveFormats"]
-                                    .iter()
-                                    .filter_map(|k| json_val["streamingData"][k].as_array())
-                                    .flatten()
-                                    .find(|f| f["url"].as_str().is_some())
+                            .and_then(|f| f["url"].as_str().map(str::to_string));
+
+                        let adap_probe = json_val["streamingData"]["adaptiveFormats"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|f| {
+                                f["url"].as_str().is_some()
+                                    && f["mimeType"]
+                                        .as_str()
+                                        .map(|m| m.contains("video/mp4") && m.contains("avc1"))
+                                        .unwrap_or(false)
                             })
                             .and_then(|f| f["url"].as_str().map(str::to_string));
 
+                        let fallback_probe = ["formats", "adaptiveFormats"]
+                            .iter()
+                            .filter_map(|k| json_val["streamingData"][k].as_array())
+                            .flatten()
+                            .find(|f| f["url"].as_str().is_some())
+                            .and_then(|f| f["url"].as_str().map(str::to_string));
+
+                        let probe_url = prog_probe.or(adap_probe).or(fallback_probe);
+
                         if let Some(url_to_probe) = probe_url {
-                            // Use YouTube's native &range=0-63 query parameter (not Range HTTP header)
-                            // because googlevideo.com accepts &range= reliably without triggering 403.
                             let sep = if url_to_probe.contains('?') { '&' } else { '?' };
-                            let ranged_probe = format!("{url_to_probe}{sep}range=0-63");
+                            let ranged_probe = format!("{url_to_probe}{sep}range=0-1023");
                             let reachable = self
                                 .http
                                 .get(&ranged_probe)

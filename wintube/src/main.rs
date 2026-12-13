@@ -855,6 +855,36 @@ fn main() -> Result<()> {
     }
     {
         let dm = download_manager.clone();
+        let db_clone = db.clone();
+        let cache = video_cache.clone();
+        ui.on_retry_download(move |id, video_id, quality| {
+            let old_id = id.to_string();
+            let vid = video_id.to_string();
+            let meta = cache
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&vid).cloned())
+                .or_else(|| {
+                    db_clone.list_downloads().ok().and_then(|list| {
+                        list.into_iter().find(|d| d.id == old_id).map(|d| VideoMetadata {
+                            id: d.video_id,
+                            title: d.title,
+                            channel: d.channel,
+                            duration: String::new(),
+                            views: String::new(),
+                            published: String::new(),
+                            category: String::new(),
+                            thumbnail_url: String::new(),
+                            description: String::new(),
+                        })
+                    })
+                });
+            dm.remove(&old_id);
+            dm.enqueue(vid, meta, quality.to_string());
+        });
+    }
+    {
+        let dm = download_manager.clone();
         ui.on_cancel_download(move |id| {
             dm.remove(&id.to_string());
         });

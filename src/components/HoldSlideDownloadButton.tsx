@@ -288,10 +288,10 @@ export function HoldSlideDownloadButton({
                 ref={wheelRef}
                 role="menu"
                 aria-label="GTA radial download quality wheel"
-                initial={{ opacity: 0, scale: 0.62 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.7 }}
-                transition={{ type: 'spring', stiffness: 520, damping: 30 }}
+                initial={{ opacity: 0, scale: 0.38, rotate: -22 }}
+                animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                exit={{ opacity: 0, scale: 0.52, rotate: 12 }}
+                transition={{ type: 'spring', stiffness: 460, damping: 26, mass: 0.8 }}
                 style={{
                   position: 'fixed',
                   left: anchor.centerX - HALF,
@@ -303,6 +303,16 @@ export function HoldSlideDownloadButton({
                 className="select-none"
                 onPointerDown={(e) => e.stopPropagation()}
               >
+                {/* Brief expanding GTA radial pulse ring on open */}
+                <motion.div
+                  aria-hidden="true"
+                  initial={{ opacity: 0.75, scale: 0.45 }}
+                  animate={{ opacity: 0, scale: 1.16 }}
+                  transition={{ duration: 0.36, ease: 'easeOut' }}
+                  className="pointer-events-none absolute inset-1 rounded-full border-2"
+                  style={{ borderColor: 'var(--at-accent)' }}
+                />
+
                 {/* Frosted circular glass backing ring */}
                 <div
                   aria-hidden="true"

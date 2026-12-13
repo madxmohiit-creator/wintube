@@ -47,8 +47,6 @@ export component AppWindow inherits Window {
     property <int> dl-bubble-hover-idx: -1;
     property <length> dl-wheel-cx: Math.max(142px, Math.min(root.width - 142px, root.dl-bubble-anchor-x));
     property <length> dl-wheel-cy: Math.max(142px, Math.min(root.height - 142px, (root.dl-bubble-anchor-top + root.dl-bubble-anchor-bottom) / 2));
-    property <length> dl-bubble-x: root.dl-wheel-cx - 128px;
-    property <length> dl-bubble-y: root.dl-wheel-cy - 128px;
 
     in property <[VideoCardData]> home-videos;
     in property <[VideoCardData]> search-results;
@@ -101,6 +99,7 @@ export component AppWindow inherits Window {
     callback open-pip();
     callback confirm-download(string, string);
     callback pause-resume-download(string);
+    callback retry-download(string, string, string);
     callback cancel-download(string);
     callback create-playlist(string);
     callback add-to-playlist(string);
@@ -644,11 +643,74 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.search-filter != 2: DynamicVideoGrid {
+                        if root.search-filter != 2 && !root.is-loading && root.search-results.length == 0 && root.search-query == "": Rectangle {
+                            height: 184px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.surface-glass;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 16px;
+                                padding: 20px;
+
+                                Text {
+                                    text: "Search any YouTube video, channel, or Short above — or pick a topic:";
+                                    color: Theme.text-secondary;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 8px;
+
+                                    for chip in ["4K Nature", "Lo-fi Music", "Tech Reviews", "Gaming", "Podcasts", "Space Documentary"]: Rectangle {
+                                        height: 32px;
+                                        width: Math.max(88px, chip-row.preferred-width);
+                                        border-radius: 8px;
+                                        background: chip-ta.has-hover ? Theme.accent : #ffffff12;
+                                        border-width: 1px;
+                                        border-color: chip-ta.has-hover ? Theme.accent : Theme.border-hairline;
+                                        animate background { duration: 140ms; easing: ease-out; }
+
+                                        chip-ta := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.search-query = chip;
+                                                root.search-requested(chip);
+                                            }
+                                        }
+
+                                        chip-row := HorizontalLayout {
+                                            width: 100%;
+                                            height: 100%;
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            alignment: center;
+                                            Text {
+                                                text: chip;
+                                                color: chip-ta.has-hover ? #ffffff : Theme.text-primary;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.search-filter != 2 && (root.is-loading || root.search-results.length > 0 || root.search-query != ""): DynamicVideoGrid {
                             items: root.search-results;
                             columns: root.grid-columns;
                             is-loading: root.is-loading;
-                            empty-message: "Search any YouTube video, channel, or Short above.";
+                            show-retry: root.search-query != "";
+                            retry-label: "Retry Search";
+                            empty-message: "No results found for \"" + root.search-query + "\".";
                             play-video(id) => { root.play-video(id); }
                             download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
                             download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
@@ -670,6 +732,7 @@ export component AppWindow inherits Window {
                     if !root.player-open && !root.channel-open && root.active-tab == 3: DownloadManagerView {
                         downloads: root.downloads;
                         pause-resume(id) => { root.pause-resume-download(id); }
+                        retry-download(id, vid, quality) => { root.retry-download(id, vid, quality); }
                         cancel-download(id) => { root.cancel-download(id); }
                         play-offline(vid) => { root.play-video(vid); }
                     }
@@ -726,10 +789,11 @@ export component AppWindow inherits Window {
                 clicked => { root.dl-hold-cancel(); }
             }
 
-            // GTA-Style Circular Radial Download Wheel (Hold -> Flick direction -> Release)
-            if root.dl-bubble-open: DownloadQualityBubble {
-                x: root.dl-bubble-x;
-                y: root.dl-bubble-y;
+            // GTA-Style Circular Radial Download Wheel (always mounted for smooth radial bloom open/close animation)
+            DownloadQualityBubble {
+                open: root.dl-bubble-open;
+                x: root.dl-wheel-cx - self.width / 2;
+                y: root.dl-wheel-cy - self.height / 2;
                 video-id: root.dl-bubble-video-id;
                 hover-index <=> root.dl-bubble-hover-idx;
                 holding: root.dl-bubble-holding;
