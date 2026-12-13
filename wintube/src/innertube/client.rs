@@ -485,20 +485,18 @@ impl InnerTubeClient {
         }
 
         if out.len() < 12 {
-            let seed_queries = [
-                "trending videos today",
-                "technology review",
-                "popular music videos",
-                "gaming highlights",
+            let (b0, b1, b2, b3) = tokio::join!(
+                self.search("trending videos today"),
+                self.search("technology review"),
+                self.search("popular music videos"),
+                self.search("gaming highlights"),
+            );
+            let batches = [
+                b0.unwrap_or_default(),
+                b1.unwrap_or_default(),
+                b2.unwrap_or_default(),
+                b3.unwrap_or_default(),
             ];
-            let batches: Vec<Vec<VideoMetadata>> = stream::iter(
-                seed_queries
-                    .into_iter()
-                    .map(|q: &'static str| async move { self.search(q).await.unwrap_or_default() }),
-            )
-            .buffered(4)
-            .collect()
-            .await;
 
             // Round-robin interleave across topics so the Home feed feels diverse and lively
             for round in 0..8 {
