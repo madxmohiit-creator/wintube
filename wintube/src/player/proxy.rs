@@ -149,7 +149,8 @@ impl RegisteredStream {
                     .iter()
                     .any(|c| c.eq_ignore_ascii_case(&g.client_used))
             {
-                g.tried_clients.push(g.client_used.clone());
+                let failed_client = g.client_used.clone();
+                g.tried_clients.push(failed_client);
             }
             if g.tried_clients.len() >= 5 {
                 if g.reset_count >= 1 {
@@ -570,7 +571,7 @@ async fn handle_connection(
             }
             (s, Some(total - 1), true)
         }
-        (Some((s, e_opt)), None) => (s, e_opt, true),
+        (Some((s, e_opt)), _) => (s, e_opt, true),
         (None, Some(total)) if total > 0 => (0, Some(total - 1), false),
         (None, _) => (0, None, false),
     };
