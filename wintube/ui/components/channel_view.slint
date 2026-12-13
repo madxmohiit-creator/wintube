@@ -10,7 +10,10 @@ export component ChannelView inherits VerticalLayout {
 
     callback close-channel();
     callback play-video(string);
-    callback download-video(string);
+    callback download-hold-start(string, length, length, length);
+    callback download-hold-move(length, length);
+    callback download-hold-end(length, length);
+    callback download-hold-cancel();
     callback add-to-playlist(string);
 
     spacing: 20px;
@@ -140,7 +143,10 @@ export component ChannelView inherits VerticalLayout {
         is-loading: root.is-loading;
         empty-message: "No uploads found for this channel.";
         play-video(id) => { root.play-video(id); }
-        download-video(id) => { root.download-video(id); }
+        download-hold-start(id, ax, atop, abot) => { root.download-hold-start(id, ax, atop, abot); }
+        download-hold-move(cx, cy) => { root.download-hold-move(cx, cy); }
+        download-hold-end(cx, cy) => { root.download-hold-end(cx, cy); }
+        download-hold-cancel => { root.download-hold-cancel(); }
         add-to-playlist(id) => { root.add-to-playlist(id); }
     }
 }

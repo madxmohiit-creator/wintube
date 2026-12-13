@@ -134,6 +134,7 @@ fn main() -> Result<()> {
             if let Some(app) = ui_c.upgrade() {
                 app.set_player_open(false);
                 app.set_is_playing(false);
+                app.set_dock_folded(false);
                 app.set_player_status(SharedString::default());
             }
         });
@@ -208,7 +209,7 @@ fn main() -> Result<()> {
             let player_tx = player_tx.clone();
             let ui_handle = ui_handle.clone();
 
-            // Open player immediately with cached title & resolving status
+            // Open player immediately with cached title, folded dock & resolving status
             if let Some(app) = ui_handle.upgrade() {
                 if let Some(meta) = cache.lock().ok().and_then(|m| m.get(&vid).cloned()) {
                     app.set_current_video(to_video_card(&meta, Image::default(), false));
@@ -217,22 +218,64 @@ fn main() -> Result<()> {
                 app.set_video_frame(Image::default());
                 app.set_playback_progress(0.0);
                 app.set_current_time_text(SharedString::from("0:00"));
+                app.set_selected_itag(0);
+                app.set_related_videos(ModelRc::from(Rc::new(VecModel::from(
+                    Vec::<VideoCardData>::new(),
+                ))));
                 app.set_player_status(SharedString::from("Resolving YouTube stream..."));
+                app.set_dock_folded(true);
                 app.set_player_open(true);
                 app.set_is_playing(true);
             }
 
             rt_clone.spawn(async move {
-                if let Ok(Some(local_path)) = db_clone.find_completed_download_path(&vid) {
+                if let Ok(Some(dl)) = db_clone.find_completed_download(&vid) {
+                    let local_path = dl.file_path.clone();
                     if std::path::Path::new(&local_path).exists() {
+                        let is_audio_file = local_path.to_lowercase().ends_with(".m4a")
+                            || dl.format.eq_ignore_ascii_case("M4A")
+                            || dl.quality.eq_ignore_ascii_case("Audio");
+
+                        let (v_src, a_src) = if is_audio_file {
+                            (None, Some(local_path.clone()))
+                        } else {
+                            let companion =
+                                downloads::manager::companion_audio_path_for(&local_path).filter(
+                                    |p| std::path::Path::new(p).exists(),
+                                );
+                            (Some(local_path.clone()), companion)
+                        };
+
                         let _ = player_tx.send(PlayerCommand::LoadSource {
-                            video_url: Some(local_path),
-                            audio_url: None,
+                            video_url: v_src,
+                            audio_url: a_src,
                             user_agent: String::new(),
-                            title: vid.clone(),
+                            title: dl.title.clone(),
                         });
+
+                        let dl_title = dl.title.clone();
+                        let dl_channel = dl.channel.clone();
+                        let dl_quality = format!("Offline · {}", dl.quality);
+                        let dl_vid = dl.video_id.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(app) = ui_handle.upgrade() {
+                                if app.get_current_video().id.as_str() != dl_vid.as_str()
+                                    || app.get_current_video().title.is_empty()
+                                {
+                                    app.set_current_video(VideoCardData {
+                                        id: SharedString::from(dl_vid.as_str()),
+                                        title: SharedString::from(dl_title.as_str()),
+                                        channel: SharedString::from(dl_channel.as_str()),
+                                        duration: SharedString::default(),
+                                        views: SharedString::from("Offline Library"),
+                                        published: SharedString::default(),
+                                        category: SharedString::default(),
+                                        thumbnail: Image::default(),
+                                        is_offline: true,
+                                    });
+                                }
+                                app.set_selected_quality(SharedString::from(dl_quality.as_str()));
+                                app.set_audio_only(is_audio_file);
                                 app.set_player_open(true);
                                 app.set_is_playing(true);
                             }
@@ -290,6 +333,7 @@ fn main() -> Result<()> {
                 let chosen_video_is_progressive =
                     chosen_video.map(|f| f.is_progressive).unwrap_or(false);
                 let chosen_video_url = chosen_video.and_then(|f| f.url.clone());
+                let chosen_itag = chosen_video.map(|f| f.itag as i32).unwrap_or(0);
                 let chosen_quality_label = chosen_video
                     .map(|f| f.quality_label.clone())
                     .unwrap_or_else(|| "HD MP4".to_string());
@@ -392,6 +436,7 @@ fn main() -> Result<()> {
 
                 let ui_refresh = ui_handle.clone();
                 let ui_engage = ui_handle.clone();
+                let ui_related = ui_handle.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = ui_handle.upgrade() {
                         let card = to_video_card(&cached_meta, buf_to_image(thumb_buf), false);
@@ -399,6 +444,7 @@ fn main() -> Result<()> {
                         app.set_selected_quality(SharedString::from(
                             chosen_quality_label.as_str(),
                         ));
+                        app.set_selected_itag(chosen_itag);
                         app.set_current_formats(ModelRc::from(Rc::new(VecModel::from(
                             ui_formats,
                         ))));
@@ -420,6 +466,37 @@ fn main() -> Result<()> {
                             Vec::<CommentData>::new(),
                         ))));
                         app.set_player_open(true);
+                    }
+                });
+
+                // Fetch Up Next / Related YouTube videos asynchronously for the sidebar
+                let client_rel = client.clone();
+                let vid_rel = vid.clone();
+                let cache_rel = cache.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut related) = client_rel.fetch_related_official(&vid_rel).await {
+                        related.truncate(12);
+                        if let Ok(mut map) = cache_rel.lock() {
+                            for v in &related {
+                                map.insert(v.id.clone(), v.clone());
+                            }
+                        }
+                        let rel_thumbs = client_rel.fetch_thumbnails_parallel(&related).await;
+                        let rel_pairs: Vec<(VideoMetadata, DecodedImage)> =
+                            related.into_iter().zip(rel_thumbs.into_iter()).collect();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(app) = ui_related.upgrade() {
+                                if app.get_current_video().id.as_str() == vid_rel.as_str() {
+                                    let model: Vec<VideoCardData> = rel_pairs
+                                        .into_iter()
+                                        .map(|(v, buf)| to_video_card(&v, buf_to_image(buf), false))
+                                        .collect();
+                                    app.set_related_videos(ModelRc::from(Rc::new(
+                                        VecModel::from(model),
+                                    )));
+                                }
+                            }
+                        });
                     }
                 });
 
@@ -645,6 +722,7 @@ fn main() -> Result<()> {
                     if let Some(manifest) = map.get(&vid) {
                         if let Some(fmt) = manifest.formats.iter().find(|f| f.itag == itag as u32) {
                             app.set_selected_quality(SharedString::from(fmt.quality_label.as_str()));
+                            app.set_selected_itag(itag);
                             if let Some(url) = &fmt.url {
                                 if let Ok(mut u) = active_vid_url.lock() {
                                     *u = Some(url.clone());
@@ -723,6 +801,7 @@ fn main() -> Result<()> {
                 pip_win.set_video_title(app.get_current_video().title);
                 pip_win.set_is_playing(app.get_is_playing());
                 app.set_player_open(false);
+                app.set_dock_folded(false);
                 pip_flag.store(true, Ordering::Relaxed);
                 let _ = pip_win.show();
             }
@@ -742,6 +821,7 @@ fn main() -> Result<()> {
             if let (Some(app), Some(pip_win)) = (ui_handle.upgrade(), pip_handle.upgrade()) {
                 pip_flag.store(false, Ordering::Relaxed);
                 let _ = pip_win.hide();
+                app.set_dock_folded(true);
                 app.set_player_open(true);
             }
         });
@@ -757,14 +837,14 @@ fn main() -> Result<()> {
         });
     }
 
-    // Downloads
+    // Downloads (Telegram X Hold -> Slide -> Release bubble invokes confirm_download directly)
     {
         let dm = download_manager.clone();
         let cache = video_cache.clone();
-        ui.on_start_download(move |video_id| {
+        ui.on_confirm_download(move |video_id, quality| {
             let vid = video_id.to_string();
             let meta = cache.lock().ok().and_then(|m| m.get(&vid).cloned());
-            dm.enqueue(vid, meta);
+            dm.enqueue(vid, meta, quality.to_string());
         });
     }
     {
@@ -825,15 +905,7 @@ fn main() -> Result<()> {
         });
     }
 
-    // Offline, Settings, Ambient Mode & Algorithm Cache Reset
-    {
-        let ui_handle = ui_weak.clone();
-        ui.on_toggle_offline_mode(move || {
-            if let Some(app) = ui_handle.upgrade() {
-                app.set_offline_mode(!app.get_offline_mode());
-            }
-        });
-    }
+    // Settings, Ambient Mode & Algorithm Cache Reset
     {
         let db_clone = db.clone();
         let ui_handle = ui_weak.clone();

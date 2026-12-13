@@ -28,6 +28,8 @@ const VISIONOS_UA: &str =
     "com.google.ios.youtube/1.02 (RealityDevice17,1; U; CPU visionOS 2_0 like Mac OS X;)";
 const ANDROID_VR_UA: &str =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user) gzip";
+const ANDROID_UA: &str =
+    "com.google.android.youtube/19.29.37 (Linux; U; Android 14; Pixel 8) gzip";
 
 #[derive(Debug, Clone)]
 struct InnerTubeSession {
@@ -245,9 +247,13 @@ impl InnerTubeClient {
                     if let Some(initial) = extract_embedded_json(&html, "var ytInitialData")
                         .or_else(|| extract_embedded_json(&html, "ytInitialData"))
                     {
-                        if likes == 0 {
-                            if let Some(lbl) = find_like_button_title(&initial) {
+                        if let Some(lbl) = find_like_button_title(&initial) {
+                            let parsed_official = parse_compact_count(&lbl);
+                            if parsed_official > likes || likes < 10 {
                                 like_text = lbl;
+                                if parsed_official > 0 {
+                                    likes = parsed_official;
+                                }
                             }
                         }
                         if let Some(count_str) = find_comment_count_text(&initial) {
@@ -864,6 +870,20 @@ impl InnerTubeClient {
                     "visitorData": visitor_data
                 }),
             },
+            NativeProfile {
+                name: "ANDROID",
+                client_header: "3",
+                version: "19.29.37",
+                ua: ANDROID_UA,
+                client_json: json!({
+                    "clientName": "ANDROID",
+                    "clientVersion": "19.29.37",
+                    "androidSdkVersion": 34,
+                    "hl": "en",
+                    "gl": "US",
+                    "visitorData": visitor_data
+                }),
+            },
         ];
 
         let mut chosen: Option<(Value, String, String)> = None;
@@ -902,8 +922,8 @@ impl InnerTubeClient {
                             continue;
                         }
 
-                        // Find a direct MP4 video URL to verify this client is NOT returning HTTP 403
-                        let probe_url = ["formats", "adaptiveFormats"]
+                        // Prefer probing an adaptive H.264 stream (so 720p/1080p also work), else progressive MP4.
+                        let probe_url = ["adaptiveFormats", "formats"]
                             .iter()
                             .filter_map(|k| json_val["streamingData"][k].as_array())
                             .flatten()
@@ -924,11 +944,14 @@ impl InnerTubeClient {
                             .and_then(|f| f["url"].as_str().map(str::to_string));
 
                         if let Some(url_to_probe) = probe_url {
+                            // Use YouTube's native &range=0-63 query parameter (not Range HTTP header)
+                            // because googlevideo.com accepts &range= reliably without triggering 403.
+                            let sep = if url_to_probe.contains('?') { '&' } else { '?' };
+                            let ranged_probe = format!("{url_to_probe}{sep}range=0-63");
                             let reachable = self
                                 .http
-                                .get(&url_to_probe)
+                                .get(&ranged_probe)
                                 .header("User-Agent", profile.ua)
-                                .header("Range", "bytes=0-63")
                                 .timeout(Duration::from_secs(6))
                                 .send()
                                 .await
@@ -1393,6 +1416,27 @@ pub fn format_compact_count(n: u64) -> String {
     } else {
         n.to_string()
     }
+}
+
+fn parse_compact_count(label: &str) -> u64 {
+    let cleaned = label.trim().replace(',', "").to_uppercase();
+    if cleaned.is_empty() {
+        return 0;
+    }
+    let (num_part, mult) = if let Some(s) = cleaned.strip_suffix('B') {
+        (s, 1_000_000_000.0)
+    } else if let Some(s) = cleaned.strip_suffix('M') {
+        (s, 1_000_000.0)
+    } else if let Some(s) = cleaned.strip_suffix('K') {
+        (s, 1_000.0)
+    } else {
+        (cleaned.as_str(), 1.0)
+    };
+    num_part
+        .trim()
+        .parse::<f64>()
+        .map(|v| (v * mult).max(0.0) as u64)
+        .unwrap_or(0)
 }
 
 fn find_like_button_title(node: &Value) -> Option<String> {

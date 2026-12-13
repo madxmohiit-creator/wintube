@@ -4,7 +4,10 @@ import { VideoCardData } from "../types.slint";
 component VideoTile inherits Rectangle {
     in property <VideoCardData> item;
     callback play(string);
-    callback queue-download(string);
+    callback download-hold-start(string, length, length, length);
+    callback download-hold-move(length, length);
+    callback download-hold-end(length, length);
+    callback download-hold-cancel();
     callback add-to-playlist(string);
     callback open-channel(string);
 
@@ -151,12 +154,36 @@ component VideoTile inherits Rectangle {
                         width: 26px;
                         height: 24px;
                         border-radius: 6px;
-                        background: dl-btn.has-hover ? Theme.accent : #ffffff12;
+                        background: (dl-btn.has-hover || dl-btn.pressed) ? Theme.accent : #ffffff12;
                         dl-btn := TouchArea {
                             width: 100%;
                             height: 100%;
                             mouse-cursor: pointer;
-                            clicked => { root.queue-download(root.item.id); }
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) {
+                                    root.download-hold-start(
+                                        root.item.id,
+                                        self.absolute-position.x + self.width / 2,
+                                        self.absolute-position.y,
+                                        self.absolute-position.y + self.height
+                                    );
+                                } else if (ev.kind == PointerEventKind.up) {
+                                    root.download-hold-end(
+                                        self.absolute-position.x + self.mouse-x,
+                                        self.absolute-position.y + self.mouse-y
+                                    );
+                                } else if (ev.kind == PointerEventKind.cancel) {
+                                    root.download-hold-cancel();
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.download-hold-move(
+                                        self.absolute-position.x + self.mouse-x,
+                                        self.absolute-position.y + self.mouse-y
+                                    );
+                                }
+                            }
                         }
                         Text {
                             text: "↓";
@@ -179,7 +206,10 @@ export component DynamicVideoGrid inherits VerticalLayout {
     in property <int> columns: 4;
 
     callback play-video(string);
-    callback download-video(string);
+    callback download-hold-start(string, length, length, length);
+    callback download-hold-move(length, length);
+    callback download-hold-end(length, length);
+    callback download-hold-cancel();
     callback add-to-playlist(string);
     callback open-channel(string);
     callback refresh-requested();
@@ -264,7 +294,10 @@ export component DynamicVideoGrid inherits VerticalLayout {
                 height: 274px;
                 item: root.items[row-idx * Math.max(1, root.columns) + col-idx];
                 play(id) => { root.play-video(id); }
-                queue-download(id) => { root.download-video(id); }
+                download-hold-start(id, ax, atop, abot) => { root.download-hold-start(id, ax, atop, abot); }
+                download-hold-move(cx, cy) => { root.download-hold-move(cx, cy); }
+                download-hold-end(cx, cy) => { root.download-hold-end(cx, cy); }
+                download-hold-cancel => { root.download-hold-cancel(); }
                 add-to-playlist(id) => { root.add-to-playlist(id); }
                 open-channel(ch) => { root.open-channel(ch); }
             }

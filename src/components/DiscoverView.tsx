@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Download, Plus, RefreshCw, Search, Trash2, WifiOff } from 'lucide-react';
+import { Plus, RefreshCw, Search, Trash2, WifiOff } from 'lucide-react';
 import type { VideoItem } from '../types';
+import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 interface DiscoverViewProps {
   videos: VideoItem[];
@@ -15,7 +16,7 @@ interface DiscoverViewProps {
   onRefresh: () => void;
   onClearHistory: () => void;
   onPlayVideo: (video: VideoItem) => void;
-  onDownloadVideo: (video: VideoItem) => void;
+  onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
   onQuickSearch: (query: string) => void;
   onOpenChannel: (channelName: string) => void;
@@ -238,15 +239,11 @@ export function DiscoverView({
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDownloadVideo(video)}
-                        className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                        title="Download"
-                        aria-label={`Download ${video.title}`}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                      </button>
+                      <HoldSlideDownloadButton
+                        video={video}
+                        onSelectQuality={onDownloadVideo}
+                        className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                      />
                     </div>
                   </div>
                 </div>

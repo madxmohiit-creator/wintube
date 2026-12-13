@@ -391,16 +391,21 @@ impl Mp4VideoTrack {
 
     /// Converts sample `index` from AVCC length-prefixed NALs into an Annex-B H.264 access unit.
     /// Prepends SPS/PPS parameter sets on keyframes (or when `force_headers` is true).
+    #[allow(dead_code)]
     pub fn extract_annex_b_sample(&self, data: &[u8], index: usize, force_headers: bool) -> Option<Vec<u8>> {
         let sample = self.samples.get(index)?;
         let end = sample.offset.checked_add(sample.size)?;
         if end > data.len() {
             return None;
         }
-        let raw = &data[sample.offset..end];
-        let mut out = Vec::with_capacity(sample.size + 128);
+        self.extract_annex_b_from_raw(&data[sample.offset..end], sample.is_keyframe || force_headers)
+    }
 
-        if sample.is_keyframe || force_headers {
+    /// Converts an already-sliced raw AVCC sample buffer into an Annex-B H.264 access unit.
+    pub fn extract_annex_b_from_raw(&self, raw: &[u8], include_headers: bool) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(raw.len() + 128);
+
+        if include_headers {
             for sps in &self.sps_list {
                 out.extend_from_slice(&[0, 0, 0, 1]);
                 out.extend_from_slice(sps);

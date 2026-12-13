@@ -6,6 +6,7 @@ import { DynamicVideoGrid } from "components/video_grid.slint";
 import { VideoPlayerView } from "components/video_player.slint";
 import { ChannelView } from "components/channel_view.slint";
 import { DownloadManagerView } from "components/download_manager.slint";
+import { DownloadQualityBubble } from "components/download_quality_sheet.slint";
 import { PlaylistManagerView } from "components/playlist_view.slint";
 import { SettingsView } from "components/settings_view.slint";
 export { PipWindow } from "components/pip_window.slint";
@@ -23,7 +24,6 @@ export component AppWindow inherits Window {
     in-out property <bool> player-open: false;
     in-out property <bool> channel-open: false;
     in-out property <bool> channel-loading: false;
-    in-out property <bool> offline-mode: false;
     in-out property <bool> is-loading: true;
     in-out property <bool> dock-folded: false;
     in-out property <bool> ambient-mode: true;
@@ -35,6 +35,20 @@ export component AppWindow inherits Window {
     in-out property <int> watched-count: 0;
     in-out property <string> settings-status: "";
     in-out property <string> player-status: "";
+
+    // GTA-style Circular Radial Wheel Hold -> Slide -> Release state
+    property <bool> dl-bubble-open: false;
+    property <bool> dl-bubble-holding: false;
+    property <bool> dl-bubble-moved: false;
+    property <string> dl-bubble-video-id: "";
+    property <length> dl-bubble-anchor-x: 0px;
+    property <length> dl-bubble-anchor-top: 0px;
+    property <length> dl-bubble-anchor-bottom: 0px;
+    property <int> dl-bubble-hover-idx: -1;
+    property <length> dl-wheel-cx: Math.max(142px, Math.min(root.width - 142px, root.dl-bubble-anchor-x));
+    property <length> dl-wheel-cy: Math.max(142px, Math.min(root.height - 142px, (root.dl-bubble-anchor-top + root.dl-bubble-anchor-bottom) / 2));
+    property <length> dl-bubble-x: root.dl-wheel-cx - 128px;
+    property <length> dl-bubble-y: root.dl-wheel-cy - 128px;
 
     in property <[VideoCardData]> home-videos;
     in property <[VideoCardData]> search-results;
@@ -49,10 +63,12 @@ export component AppWindow inherits Window {
     in property <bool> is-playing: false;
     in property <bool> is-muted: false;
     in-out property <bool> audio-only: false;
+    in-out property <bool> theater-mode: false;
     in property <float> playback-progress: 0.0;
     in property <string> current-time-text: "0:00";
     in property <string> duration-text: "0:00";
     in property <string> selected-quality: "HD MP4";
+    in property <int> selected-itag: 0;
     in property <[StreamFormatData]> current-formats;
     in property <string> selected-audio-label: "Original";
     in property <[AudioTrackData]> current-audio-tracks;
@@ -63,6 +79,7 @@ export component AppWindow inherits Window {
     in-out property <string> comment-count-text: "";
     in-out property <bool> comments-loading: false;
     in property <[CommentData]> current-comments;
+    in property <[VideoCardData]> related-videos;
 
     callback refresh-home();
     callback select-topic(int);
@@ -82,14 +99,13 @@ export component AppWindow inherits Window {
     callback select-quality(int);
     callback select-audio-track(int);
     callback open-pip();
-    callback start-download(string);
+    callback confirm-download(string, string);
     callback pause-resume-download(string);
     callback cancel-download(string);
     callback create-playlist(string);
     callback add-to-playlist(string);
     callback open-playlist(string);
     callback delete-playlist(string);
-    callback toggle-offline-mode();
     callback theme-preset-changed(int);
     callback vibrancy-mode-changed(string);
     callback reset-algorithm-cache();
@@ -97,6 +113,89 @@ export component AppWindow inherits Window {
 
     property <int> grid-columns: root.width >= 1520px ? 5 : root.width >= 1180px ? 4 : root.width >= 860px ? 3 : 2;
     property <length> last-scroll-y: 0px;
+
+    pure function dl-quality-for(idx: int) -> string {
+        if (idx == 0) { return "1080p"; }
+        if (idx == 1) { return "2160p"; }
+        if (idx == 2) { return "720p"; }
+        if (idx == 3) { return "480p"; }
+        if (idx == 4) { return "360p"; }
+        return "Audio";
+    }
+
+    pure function dl-sector-for(dx: float, dy: float) -> int {
+        if ((dx * dx + dy * dy) < 576.0 || (dx * dx + dy * dy) > 44100.0) {
+            return -1;
+        }
+        if (dy < 0.0 && (-dy) >= 1.73205 * dx && (-dy) >= -1.73205 * dx) {
+            return 0;
+        }
+        if (dy <= 0.0 && dx >= 0.0) {
+            return 1;
+        }
+        if (dy > 0.0 && dx >= 0.0 && dy < 1.73205 * dx) {
+            return 2;
+        }
+        if (dy > 0.0 && dy >= 1.73205 * dx && dy >= -1.73205 * dx) {
+            return 3;
+        }
+        if (dy > 0.0 && dx < 0.0) {
+            return 4;
+        }
+        return 5;
+    }
+
+    function dl-update-hover(cx: length, cy: length) {
+        root.dl-bubble-hover-idx = root.dl-sector-for(
+            (cx - root.dl-wheel-cx) / 1px,
+            (cy - root.dl-wheel-cy) / 1px
+        );
+    }
+
+    function dl-hold-start(vid: string, ax: length, atop: length, abot: length) {
+        root.dl-bubble-video-id = vid;
+        root.dl-bubble-anchor-x = ax;
+        root.dl-bubble-anchor-top = atop;
+        root.dl-bubble-anchor-bottom = abot;
+        root.dl-bubble-hover-idx = -1;
+        root.dl-bubble-moved = false;
+        root.dl-bubble-holding = true;
+        root.dl-bubble-open = true;
+    }
+
+    function dl-hold-move(cx: length, cy: length) {
+        if (root.dl-bubble-holding) {
+            if (cx - root.dl-bubble-anchor-x > 8px
+                || root.dl-bubble-anchor-x - cx > 8px
+                || cy - root.dl-bubble-anchor-top > 8px
+                || root.dl-bubble-anchor-top - cy > 8px) {
+                root.dl-bubble-moved = true;
+            }
+            root.dl-update-hover(cx, cy);
+        }
+    }
+
+    function dl-hold-end(cx: length, cy: length) {
+        if (root.dl-bubble-holding) {
+            root.dl-update-hover(cx, cy);
+            root.dl-bubble-holding = false;
+            if (root.dl-bubble-hover-idx >= 0) {
+                root.confirm-download(root.dl-bubble-video-id, root.dl-quality-for(root.dl-bubble-hover-idx));
+                root.dl-bubble-open = false;
+                root.dl-bubble-hover-idx = -1;
+            } else if (!root.dl-bubble-moved) {
+                root.dl-bubble-hover-idx = -1;
+            } else {
+                root.dl-bubble-open = false;
+            }
+        }
+    }
+
+    function dl-hold-cancel() {
+        root.dl-bubble-holding = false;
+        root.dl-bubble-open = false;
+        root.dl-bubble-hover-idx = -1;
+    }
 
     Rectangle {
         width: 100%;
@@ -128,12 +227,17 @@ export component AppWindow inherits Window {
                     root.open-pip();
                     return accept;
                 }
-                if event.text == "1" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.offline-mode = false; root.active-tab = 0; root.dock-folded = false; return accept; }
+                if event.text == "t" && root.player-open {
+                    root.theater-mode = !root.theater-mode;
+                    return accept;
+                }
+                if event.text == "1" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 0; root.dock-folded = false; return accept; }
                 if event.text == "2" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 1; root.dock-folded = false; return accept; }
                 if event.text == "3" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 2; root.dock-folded = false; return accept; }
                 if event.text == "4" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 3; root.dock-folded = false; return accept; }
                 if event.text == "5" { if (root.player-open) { root.close-player(); } root.channel-open = false; root.active-tab = 4; root.dock-folded = false; return accept; }
                 if event.text == Key.Escape {
+                    if (root.dl-bubble-open) { root.dl-hold-cancel(); return accept; }
                     if (root.player-open) { root.close-player(); return accept; }
                     if (root.channel-open) { root.channel-open = false; return accept; }
                 }
@@ -149,9 +253,12 @@ export component AppWindow inherits Window {
                 content-width: self.width;
 
                 flicked => {
+                    if (root.dl-bubble-open && !root.dl-bubble-holding) {
+                        root.dl-bubble-open = false;
+                    }
                     if (self.content-y < root.last-scroll-y - 10px && self.content-y < -36px) {
                         root.dock-folded = true;
-                    } else if (self.content-y > root.last-scroll-y + 10px || self.content-y > -16px) {
+                    } else if (!root.player-open && (self.content-y > root.last-scroll-y + 10px || self.content-y > -16px)) {
                         root.dock-folded = false;
                     }
                     root.last-scroll-y = self.content-y;
@@ -171,16 +278,19 @@ export component AppWindow inherits Window {
                         is-playing: root.is-playing;
                         is-muted: root.is-muted;
                         audio-only: root.audio-only;
+                        theater-mode <=> root.theater-mode;
                         ambient-mode: root.ambient-mode;
                         ambient-color: root.ambient-color;
                         progress: root.playback-progress;
                         current-time-text: root.current-time-text;
                         duration-text: root.duration-text;
                         selected-quality: root.selected-quality;
+                        selected-itag: root.selected-itag;
                         formats: root.current-formats;
                         selected-audio-label: root.selected-audio-label;
                         audio-tracks: root.current-audio-tracks;
                         player-status: root.player-status;
+                        available-width: main-scroll.width;
                         like-count-text: root.like-count-text;
                         dislike-count-text: root.dislike-count-text;
                         like-ratio: root.like-ratio;
@@ -188,6 +298,7 @@ export component AppWindow inherits Window {
                         comment-count-text: root.comment-count-text;
                         comments-loading: root.comments-loading;
                         comments: root.current-comments;
+                        related-videos: root.related-videos;
 
                         toggle-play => { root.toggle-play-pause(); }
                         toggle-mute => { root.toggle-mute(); }
@@ -200,10 +311,19 @@ export component AppWindow inherits Window {
                         select-audio-track(idx) => { root.select-audio-track(idx); }
                         open-pip => { root.open-pip(); }
                         close-player => { root.close-player(); }
-                        download-current => { root.start-download(root.current-video.id); }
+                        download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
+                        download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
+                        download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
+                        download-hold-cancel => { root.dl-hold-cancel(); }
+                        add-to-playlist => { root.add-to-playlist(root.current-video.id); }
                         open-channel(ch) => {
                             root.close-player();
                             root.open-channel(ch);
+                        }
+                        play-related(id) => {
+                            main-scroll.content-y = 0px;
+                            root.last-scroll-y = 0px;
+                            root.play-video(id);
                         }
                     }
 
@@ -214,7 +334,10 @@ export component AppWindow inherits Window {
                         columns: root.grid-columns;
                         close-channel => { root.channel-open = false; }
                         play-video(id) => { root.play-video(id); }
-                        download-video(id) => { root.start-download(id); }
+                        download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
+                        download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
+                        download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
+                        download-hold-cancel => { root.dl-hold-cancel(); }
                         add-to-playlist(id) => { root.add-to-playlist(id); }
                     }
 
@@ -228,7 +351,7 @@ export component AppWindow inherits Window {
                             alignment: space-between;
                             spacing: 12px;
 
-                            if !root.offline-mode: HorizontalLayout {
+                            HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
 
@@ -268,14 +391,6 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                            }
-
-                            if root.offline-mode: Text {
-                                text: "WinTube · Offline Library";
-                                color: #fbbf24;
-                                font-size: 15px;
-                                font-weight: 700;
-                                vertical-alignment: center;
                             }
 
                             VerticalLayout {
@@ -361,9 +476,12 @@ export component AppWindow inherits Window {
                             items: root.home-videos;
                             columns: root.grid-columns;
                             is-loading: root.is-loading;
-                            empty-message: root.offline-mode ? "No offline videos downloaded yet." : "Unable to load feed. Check your connection or click Retry Feed.";
+                            empty-message: "Unable to load feed. Check your connection or click Retry Feed.";
                             play-video(id) => { root.play-video(id); }
-                            download-video(id) => { root.start-download(id); }
+                            download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
+                            download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
+                            download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
+                            download-hold-cancel => { root.dl-hold-cancel(); }
                             add-to-playlist(id) => { root.add-to-playlist(id); }
                             open-channel(ch) => { root.open-channel(ch); }
                             refresh-requested => { root.refresh-home(); }
@@ -532,7 +650,10 @@ export component AppWindow inherits Window {
                             is-loading: root.is-loading;
                             empty-message: "Search any YouTube video, channel, or Short above.";
                             play-video(id) => { root.play-video(id); }
-                            download-video(id) => { root.start-download(id); }
+                            download-hold-start(id, ax, atop, abot) => { root.dl-hold-start(id, ax, atop, abot); }
+                            download-hold-move(cx, cy) => { root.dl-hold-move(cx, cy); }
+                            download-hold-end(cx, cy) => { root.dl-hold-end(cx, cy); }
+                            download-hold-cancel => { root.dl-hold-cancel(); }
                             add-to-playlist(id) => { root.add-to-playlist(id); }
                             open-channel(ch) => { root.open-channel(ch); }
                             refresh-requested => { root.search-requested(root.search-query); }
@@ -584,7 +705,6 @@ export component AppWindow inherits Window {
                 y: parent.height - self.height - 18px;
                 active-tab: root.active-tab;
                 folded <=> root.dock-folded;
-                offline-mode: root.offline-mode;
                 active-downloads: root.active-downloads;
 
                 tab-selected(idx) => {
@@ -592,24 +712,34 @@ export component AppWindow inherits Window {
                         root.close-player();
                     }
                     root.channel-open = false;
-                    if (idx == 0) {
-                        root.offline-mode = false;
-                    }
                     root.active-tab = idx;
                     root.dock-folded = false;
                     main-scroll.content-y = 0px;
                     root.last-scroll-y = 0px;
                 }
-                toggle-offline => {
-                    if (root.player-open) {
-                        root.close-player();
-                    }
-                    root.channel-open = false;
-                    root.toggle-offline-mode();
-                    if (!root.offline-mode) {
-                        root.active-tab = 0;
-                    }
-                    root.dock-folded = false;
+            }
+
+            // Transparent click-away catcher only when user quick-tapped the Download button
+            if root.dl-bubble-open && !root.dl-bubble-holding: TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.dl-hold-cancel(); }
+            }
+
+            // GTA-Style Circular Radial Download Wheel (Hold -> Flick direction -> Release)
+            if root.dl-bubble-open: DownloadQualityBubble {
+                x: root.dl-bubble-x;
+                y: root.dl-bubble-y;
+                video-id: root.dl-bubble-video-id;
+                hover-index <=> root.dl-bubble-hover-idx;
+                holding: root.dl-bubble-holding;
+
+                select-quality(vid, quality) => {
+                    root.dl-hold-cancel();
+                    root.confirm-download(vid, quality);
+                }
+                close-wheel => {
+                    root.dl-hold-cancel();
                 }
             }
         }

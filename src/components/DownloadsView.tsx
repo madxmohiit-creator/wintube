@@ -144,7 +144,7 @@ export function DownloadsView({
                         style={{ backgroundColor: 'var(--at-accent)' }}
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
-                        <span>Play Offline</span>
+                        <span>Play Video</span>
                       </button>
                     ) : (
                       <button

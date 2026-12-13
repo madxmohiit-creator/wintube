@@ -68,98 +68,68 @@ component NavIcon inherits Rectangle {
         stroke-width: 2px;
         fill: transparent;
     }
-
-    // 5: Offline
-    if root.icon-id == 5: Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: "M 4 4 L 20 20 M 8.5 16.5 C 10.5 15 13.5 15 15.5 16.5 M 5 12.5 C 7.2 10.5 9.8 9.6 12.5 9.8 M 16.5 10.8 C 17.5 11.3 18.4 11.9 19 12.5";
-        stroke: root.icon-color;
-        stroke-width: 2px;
-        fill: transparent;
-    }
 }
 
-component DockTab inherits Rectangle {
+component DockTabLabel inherits HorizontalLayout {
     in property <int> icon-id;
     in property <string> label;
     in property <bool> active;
-    in property <length> tab-width: 106px;
-    callback clicked();
 
-    height: 44px;
-    width: Math.max(root.tab-width, tab-row.preferred-width);
-    border-radius: 22px;
-    background: active ? Theme.accent-soft : (ta.has-hover ? #ffffff14 : transparent);
-    border-width: active ? 1px : 0px;
-    border-color: active ? Theme.accent : transparent;
+    width: 100%;
+    height: 100%;
+    spacing: 7px;
+    alignment: center;
 
-    animate background { duration: 180ms; easing: ease-out; }
-    animate border-color { duration: 180ms; easing: ease-out; }
-
-    ta := TouchArea {
-        width: 100%;
-        height: 100%;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    VerticalLayout {
+        alignment: center;
+        NavIcon {
+            icon-id: root.icon-id;
+            icon-size: 16px;
+            icon-color: root.active ? Theme.accent : Theme.text-secondary;
+        }
     }
 
-    tab-row := HorizontalLayout {
-        width: 100%;
-        height: 100%;
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 7px;
-        alignment: center;
-
-        VerticalLayout {
-            alignment: center;
-            NavIcon {
-                icon-id: root.icon-id;
-                icon-size: 16px;
-                icon-color: root.active ? Theme.accent : Theme.text-secondary;
-            }
-        }
-
-        Text {
-            text: root.label;
-            color: root.active ? Theme.text-primary : Theme.text-secondary;
-            font-size: 13px;
-            font-weight: root.active ? 700 : 500;
-            vertical-alignment: center;
-            animate color { duration: 160ms; }
-        }
+    Text {
+        text: root.label;
+        color: root.active ? Theme.text-primary : Theme.text-secondary;
+        font-size: 13px;
+        font-weight: root.active ? 700 : 500;
+        vertical-alignment: center;
+        animate color { duration: 240ms; easing: ease-out; }
     }
 }
 
 export component FloatingDock inherits Rectangle {
     in-out property <int> active-tab: 0;
     in-out property <bool> folded: false;
-    in property <bool> offline-mode: false;
     in property <int> active-downloads: 0;
 
     callback tab-selected(int);
-    callback toggle-offline();
     callback expand-requested();
 
-    property <int> folded-icon-id: (root.offline-mode && root.active-tab == 0) ? 5 : root.active-tab;
+    // Telegram X / iOS Liquid-Glass Slide-to-Select drag state across the 5 navigation tabs
+    // (works seamlessly from BOTH folded circular icon AND expanded dock bar!)
+    property <bool> is-sliding: false;
+    property <bool> hold-expanding: false;
+    property <bool> fold-did-slide: false;
+    property <length> fold-down-win-x: 0px;
+    property <int> slide-tab: 0;
+    property <int> highlighted-tab: root.is-sliding ? root.slide-tab : root.active-tab;
 
-    width: root.folded ? 58px : 768px;
+    width: root.folded ? 58px : 632px;
     height: 58px;
     border-radius: 29px;
     background: Theme.dock-glass;
     backdrop-blur: 20px;
     border-width: 1px;
-    border-color: root.folded ? ((root.offline-mode && root.active-tab == 0) ? #f59e0b88 : Theme.accent) : Theme.border-strong;
+    border-color: root.folded ? Theme.accent : Theme.border-strong;
     clip: true;
     drop-shadow-blur: 24px;
     drop-shadow-color: #00000095;
     drop-shadow-offset-y: 10px;
 
-    animate width { duration: 240ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-    animate border-color { duration: 200ms; easing: ease-out; }
+    animate width { duration: 360ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+    animate border-color { duration: 280ms; easing: ease-out; }
 
     // Subtle frosted glass top rim highlight
     Rectangle {
@@ -172,25 +142,15 @@ export component FloatingDock inherits Rectangle {
     if root.folded: Rectangle {
         width: 100%;
         height: 100%;
-        background: fold-ta.has-hover ? #ffffff14 : transparent;
-        animate background { duration: 150ms; }
-
-        fold-ta := TouchArea {
-            width: 100%;
-            height: 100%;
-            mouse-cursor: pointer;
-            clicked => {
-                root.folded = false;
-                root.expand-requested();
-            }
-        }
+        background: fold-slide-ta.has-hover ? #ffffff18 : transparent;
+        animate background { duration: 220ms; easing: ease-out; }
 
         NavIcon {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            icon-id: root.folded-icon-id;
+            icon-id: root.active-tab;
             icon-size: 22px;
-            icon-color: root.folded-icon-id == 5 ? #fbbf24 : Theme.accent;
+            icon-color: Theme.accent;
         }
     }
 
@@ -201,91 +161,161 @@ export component FloatingDock inherits Rectangle {
         padding-right: 8px;
         padding-top: 7px;
         padding-bottom: 7px;
-        spacing: 6px;
         alignment: center;
 
-        DockTab {
-            icon-id: 0;
-            tab-width: 96px;
-            label: "Home";
-            active: root.active-tab == 0 && !root.offline-mode;
-            clicked => { root.tab-selected(0); }
-        }
-        DockTab {
-            icon-id: 1;
-            tab-width: 102px;
-            label: "Search";
-            active: root.active-tab == 1;
-            clicked => { root.tab-selected(1); }
-        }
-        DockTab {
-            icon-id: 2;
-            tab-width: 112px;
-            label: "Playlists";
-            active: root.active-tab == 2;
-            clicked => { root.tab-selected(2); }
-        }
-        DockTab {
-            icon-id: 3;
-            tab-width: 132px;
-            label: root.active-downloads > 0 ? "Downloads (" + root.active-downloads + ")" : "Downloads";
-            active: root.active-tab == 3;
-            clicked => { root.tab-selected(3); }
-        }
-        DockTab {
-            icon-id: 4;
-            tab-width: 108px;
-            label: "Settings";
-            active: root.active-tab == 4;
-            clicked => { root.tab-selected(4); }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 1px;
-                height: 24px;
-                background: Theme.border-hairline;
-            }
-        }
-
-        Rectangle {
+        // 5-Tab iOS Slide-to-Select Track (tap OR hold-and-slide across tabs!)
+        tabs-strip := Rectangle {
+            width: 615px;
             height: 44px;
-            width: 106px;
             border-radius: 22px;
-            background: root.offline-mode ? #f59e0b2b : (off-ta.has-hover ? #ffffff14 : transparent);
-            border-width: root.offline-mode ? 1px : 0px;
-            border-color: #f59e0b;
-            animate background { duration: 160ms; }
+            background: transparent;
 
-            off-ta := TouchArea {
-                width: 100%;
-                height: 100%;
-                mouse-cursor: pointer;
-                clicked => { root.toggle-offline(); }
+            property <length> slot-width: 123px;
+
+            // Smooth gliding Liquid-Glass Selection Capsule
+            Rectangle {
+                x: Math.max(0, Math.min(4, root.highlighted-tab)) * tabs-strip.slot-width;
+                y: 0px;
+                width: tabs-strip.slot-width;
+                height: 44px;
+                border-radius: 22px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: root.is-sliding ? #ffffff70 : Theme.accent;
+                drop-shadow-blur: root.is-sliding ? 14px : 0px;
+                drop-shadow-color: #00000068;
+
+                animate x { duration: 260ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                animate border-color { duration: 200ms; easing: ease-out; }
+                animate drop-shadow-blur { duration: 200ms; }
             }
 
+            // Tab Icons & Labels
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
-                alignment: center;
-                spacing: 6px;
 
-                VerticalLayout {
-                    alignment: center;
-                    NavIcon {
-                        icon-id: 5;
-                        icon-size: 15px;
-                        icon-color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
+                Rectangle {
+                    width: tabs-strip.slot-width;
+                    height: 100%;
+                    background: transparent;
+                    DockTabLabel {
+                        icon-id: 0;
+                        label: "Home";
+                        active: root.highlighted-tab == 0;
+                    }
+                }
+                Rectangle {
+                    width: tabs-strip.slot-width;
+                    height: 100%;
+                    background: transparent;
+                    DockTabLabel {
+                        icon-id: 1;
+                        label: "Search";
+                        active: root.highlighted-tab == 1;
+                    }
+                }
+                Rectangle {
+                    width: tabs-strip.slot-width;
+                    height: 100%;
+                    background: transparent;
+                    DockTabLabel {
+                        icon-id: 2;
+                        label: "Playlists";
+                        active: root.highlighted-tab == 2;
+                    }
+                }
+                Rectangle {
+                    width: tabs-strip.slot-width;
+                    height: 100%;
+                    background: transparent;
+                    DockTabLabel {
+                        icon-id: 3;
+                        label: root.active-downloads > 0 ? "Downloads (" + root.active-downloads + ")" : "Downloads";
+                        active: root.highlighted-tab == 3;
+                    }
+                }
+                Rectangle {
+                    width: tabs-strip.slot-width;
+                    height: 100%;
+                    background: transparent;
+                    DockTabLabel {
+                        icon-id: 4;
+                        label: "Settings";
+                        active: root.highlighted-tab == 4;
+                    }
+                }
+            }
+
+            // Unified Slide-to-Select + Tap TouchArea when expanded
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down) {
+                        root.is-sliding = true;
+                        root.slide-tab = Math.floor(Math.clamp((self.mouse-x / Math.max(1px, tabs-strip.width)) * 5.0, 0.0, 4.99));
+                    } else if (ev.kind == PointerEventKind.up) {
+                        if (root.is-sliding) {
+                            root.is-sliding = false;
+                            root.tab-selected(root.slide-tab);
+                        }
+                    } else if (ev.kind == PointerEventKind.cancel) {
+                        root.is-sliding = false;
                     }
                 }
 
-                Text {
-                    text: root.offline-mode ? "Offline" : "Online";
-                    color: root.offline-mode ? #fbbf24 : Theme.text-secondary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                moved => {
+                    if (self.pressed) {
+                        root.slide-tab = Math.floor(Math.clamp((self.mouse-x / Math.max(1px, tabs-strip.width)) * 5.0, 0.0, 4.99));
+                    }
+                }
+            }
+        }
+    }
+
+    // Persistent Folded Hold -> Expand -> Slide -> Release TouchArea
+    // Kept outside `if root.folded` so pointer capture survives the 58px -> 632px expansion!
+    fold-slide-ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: (root.folded || root.hold-expanding) ? parent.width : 0px;
+        height: (root.folded || root.hold-expanding) ? parent.height : 0px;
+        mouse-cursor: pointer;
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && root.folded) {
+                root.hold-expanding = true;
+                root.fold-did-slide = false;
+                root.fold-down-win-x = self.absolute-position.x + self.mouse-x;
+                root.slide-tab = root.active-tab;
+                root.is-sliding = true;
+                root.folded = false;
+                root.expand-requested();
+            } else if (ev.kind == PointerEventKind.up && root.hold-expanding) {
+                root.hold-expanding = false;
+                root.is-sliding = false;
+                if (root.fold-did-slide) {
+                    root.fold-did-slide = false;
+                    root.tab-selected(root.slide-tab);
+                }
+            } else if (ev.kind == PointerEventKind.cancel && root.hold-expanding) {
+                root.hold-expanding = false;
+                root.is-sliding = false;
+                root.fold-did-slide = false;
+            }
+        }
+
+        moved => {
+            if (self.pressed && root.hold-expanding) {
+                if ((self.absolute-position.x + self.mouse-x) - root.fold-down-win-x > 10px
+                    || root.fold-down-win-x - (self.absolute-position.x + self.mouse-x) > 10px) {
+                    root.fold-did-slide = true;
+                }
+                if (root.fold-did-slide) {
+                    root.slide-tab = Math.floor(Math.clamp(((self.mouse-x - 8px) / 615px) * 5.0, 0.0, 4.99));
                 }
             }
         }

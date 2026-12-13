@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Download,
   Languages,
   Maximize,
   Maximize2,
@@ -24,6 +23,7 @@ import type {
   VideoEngagement,
   VideoItem,
 } from '../types';
+import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 const FALLBACK_PLAYER_LANGUAGES: CaptionTrackOption[] = [
   { code: 'en', label: 'English', isAuto: false },
@@ -764,14 +764,13 @@ export function VideoPlayerView({
                 <Plus className="h-3.5 w-3.5" />
                 <span>Playlist</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onDownload(video, activeFormat?.qualityLabel || '1080p')}
-                className="glass-panel inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-white/15 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Download</span>
-              </button>
+              <HoldSlideDownloadButton
+                video={video}
+                onSelectQuality={onDownload}
+                variant="button"
+                label="Download"
+                className="glass-panel font-semibold text-slate-100"
+              />
             </div>
           </div>
 

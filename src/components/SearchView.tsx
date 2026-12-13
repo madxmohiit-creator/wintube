@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Clock,
-  Download,
   Film,
   Plus,
   Search,
@@ -9,13 +8,14 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { SearchChannelItem, SearchFilter, VideoItem } from '../types';
+import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 interface SearchViewProps {
   initialQuery: string;
   offlineMode: boolean;
   offlineVideos: VideoItem[];
   onPlayVideo: (video: VideoItem) => void;
-  onDownloadVideo: (video: VideoItem) => void;
+  onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
   onOpenChannel: (channelName: string) => void;
 }
@@ -383,14 +383,11 @@ export function SearchView({
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDownloadVideo(video)}
-                      className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                      title="Download"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                    </button>
+                    <HoldSlideDownloadButton
+                      video={video}
+                      onSelectQuality={onDownloadVideo}
+                      className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                    />
                   </div>
                 </div>
               </div>

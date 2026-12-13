@@ -63,19 +63,31 @@ pub enum PlayerCommand {
     SeekRatio(f64),
 }
 
+struct JumpWindow {
+    start: u64,
+    data: Vec<u8>,
+    eof: bool,
+    generation: u64,
+}
+
 struct GrowingInner {
     data: Vec<u8>,
     total_len: Option<u64>,
     eof: bool,
     failed: bool,
     error_msg: Option<String>,
+    jump: Option<JumpWindow>,
+    jump_gen: u64,
 }
 
-/// Thread-safe growing byte buffer so playback begins after the first chunk arrives
-/// while remaining byte ranges continue downloading in the background.
+/// Thread-safe seekable streaming byte buffer:
+/// - Streams continuously from byte 0 into `data` (fast initial start, keeps `moov` always resident)
+/// - Supports instant HTTP byte-range jumps (`request_jump`) into a sparse `JumpWindow`
+///   so seeking to minute 17:05 of a 34-minute video starts in <0.5s instead of downloading 60 MB.
 pub struct GrowingMediaBuffer {
     inner: Mutex<GrowingInner>,
     cv: Condvar,
+    jump_tx: Mutex<Option<UnboundedSender<(u64, u64)>>>,
 }
 
 impl GrowingMediaBuffer {
@@ -87,16 +99,24 @@ impl GrowingMediaBuffer {
                 eof: false,
                 failed: false,
                 error_msg: None,
+                jump: None,
+                jump_gen: 0,
             }),
             cv: Condvar::new(),
+            jump_tx: Mutex::new(None),
         })
+    }
+
+    pub fn attach_jump_sender(&self, tx: UnboundedSender<(u64, u64)>) {
+        if let Ok(mut g) = self.jump_tx.lock() {
+            *g = Some(tx);
+        }
     }
 
     pub fn set_total_len(&self, total: u64) {
         if let Ok(mut g) = self.inner.lock() {
             g.total_len = Some(total);
-            // Pre-allocate up to 48 MB so growing the buffer never causes mid-playback memcpy stalls
-            let target = (total as usize).min(48 * 1024 * 1024);
+            let target = (total as usize).min(32 * 1024 * 1024);
             if g.data.capacity() < target {
                 let extra = target.saturating_sub(g.data.len());
                 g.data.reserve(extra);
@@ -112,6 +132,31 @@ impl GrowingMediaBuffer {
         if let Ok(mut g) = self.inner.lock() {
             g.data.extend_from_slice(chunk);
             self.cv.notify_all();
+        }
+    }
+
+    pub fn append_jump(&self, generation: u64, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(jw) = g.jump.as_mut() {
+                if jw.generation == generation {
+                    jw.data.extend_from_slice(chunk);
+                    self.cv.notify_all();
+                }
+            }
+        }
+    }
+
+    pub fn mark_jump_eof(&self, generation: u64) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(jw) = g.jump.as_mut() {
+                if jw.generation == generation {
+                    jw.eof = true;
+                    self.cv.notify_all();
+                }
+            }
         }
     }
 
@@ -146,6 +191,46 @@ impl GrowingMediaBuffer {
         self.inner.lock().map(|g| g.eof || g.failed).unwrap_or(true)
     }
 
+    /// Requests an instant sparse HTTP byte-range fetch at `offset` if that offset is far past `data`.
+    pub fn ensure_offset_accessible(&self, offset: u64) {
+        let mut to_send: Option<(u64, u64)> = None;
+        if let Ok(mut g) = self.inner.lock() {
+            let head_len = g.data.len() as u64;
+            // Already buffered or arriving imminently in head stream
+            if offset <= head_len.saturating_add(512 * 1024) || g.eof {
+                return;
+            }
+            // Already buffered inside active/finished jump window, or arriving imminently in it
+            if let Some(jw) = &g.jump {
+                let jend = jw.start.saturating_add(jw.data.len() as u64);
+                if offset >= jw.start
+                    && (offset < jend || (!jw.eof && offset <= jend.saturating_add(1024 * 1024)))
+                {
+                    return;
+                }
+            }
+            // Start 128 KB earlier so nearby muxed audio & video chunks share one single jump stream
+            let aligned_start = offset.saturating_sub(128 * 1024).max(head_len);
+            g.jump_gen = g.jump_gen.wrapping_add(1);
+            let gen_id = g.jump_gen;
+            g.jump = Some(JumpWindow {
+                start: aligned_start,
+                data: Vec::with_capacity(2 * 1024 * 1024),
+                eof: false,
+                generation: gen_id,
+            });
+            to_send = Some((gen_id, aligned_start));
+        }
+
+        if let Some(msg) = to_send {
+            if let Ok(tx_g) = self.jump_tx.lock() {
+                if let Some(tx) = tx_g.as_ref() {
+                    let _ = tx.send(msg);
+                }
+            }
+        }
+    }
+
     pub fn wait_for_at_least(&self, needed: usize, stop: &AtomicBool, max_wait: Duration) -> bool {
         let deadline = Instant::now() + max_wait;
         let Ok(mut g) = self.inner.lock() else {
@@ -156,7 +241,7 @@ impl GrowingMediaBuffer {
             if now >= deadline {
                 break;
             }
-            let wait_for = (deadline - now).min(Duration::from_millis(30));
+            let wait_for = (deadline - now).min(Duration::from_millis(25));
             let (guard, _) = match self.cv.wait_timeout(g, wait_for) {
                 Ok(res) => res,
                 Err(_) => return false,
@@ -170,33 +255,65 @@ impl GrowingMediaBuffer {
         self.inner.lock().ok().map(|g| f(&g.data))
     }
 
-    pub fn wait_for_range(
+    /// Reads an exact `[offset .. offset + size]` slice from either the continuous head buffer
+    /// or an active sparse jump window, triggering an instant HTTP range jump if needed.
+    pub fn read_exact_slice(
         &self,
-        end_offset: usize,
+        offset: usize,
+        size: usize,
         stop: &AtomicBool,
         max_wait: Duration,
-    ) -> bool {
+    ) -> Option<Vec<u8>> {
+        if size == 0 {
+            return Some(Vec::new());
+        }
+        self.ensure_offset_accessible(offset as u64);
+
         let deadline = Instant::now() + max_wait;
+        let end = offset.checked_add(size)?;
         let Ok(mut g) = self.inner.lock() else {
-            return false;
+            return None;
         };
-        while g.data.len() < end_offset && !g.eof && !g.failed && !stop.load(Ordering::Relaxed) {
+
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if end <= g.data.len() {
+                return Some(g.data[offset..end].to_vec());
+            }
+            if let Some(jw) = &g.jump {
+                let off64 = offset as u64;
+                if off64 >= jw.start {
+                    let rel = (off64 - jw.start) as usize;
+                    if let Some(rel_end) = rel.checked_add(size) {
+                        if rel_end <= jw.data.len() {
+                            return Some(jw.data[rel..rel_end].to_vec());
+                        }
+                        if jw.eof && g.eof {
+                            return None;
+                        }
+                    }
+                }
+            }
+            if g.eof && g.jump.as_ref().map(|j| j.eof).unwrap_or(true) {
+                return None;
+            }
             let now = Instant::now();
             if now >= deadline {
-                return false;
+                return None;
             }
-            let wait_for = (deadline - now).min(Duration::from_millis(30));
+            let wait_for = (deadline - now).min(Duration::from_millis(25));
             let (guard, _) = match self.cv.wait_timeout(g, wait_for) {
                 Ok(res) => res,
-                Err(_) => return false,
+                Err(_) => return None,
             };
             g = guard;
         }
-        g.data.len() >= end_offset && !stop.load(Ordering::Relaxed)
     }
 }
 
-/// `Read + Seek + MediaSource` adapter over `GrowingMediaBuffer` for streaming Symphonia AAC audio.
+/// `Read + Seek + MediaSource` adapter over `GrowingMediaBuffer` for streaming & instant-seek Symphonia AAC audio.
 pub struct GrowingMediaReader {
     buf: Arc<GrowingMediaBuffer>,
     pos: u64,
@@ -214,6 +331,8 @@ impl Read for GrowingMediaReader {
         if out.is_empty() {
             return Ok(0);
         }
+        self.buf.ensure_offset_accessible(self.pos);
+
         let Ok(mut g) = self.buf.inner.lock() else {
             return Ok(0);
         };
@@ -228,13 +347,27 @@ impl Read for GrowingMediaReader {
                 self.pos += avail as u64;
                 return Ok(avail);
             }
-            if g.eof || g.failed {
+            if let Some(jw) = &g.jump {
+                if self.pos >= jw.start {
+                    let rel = (self.pos - jw.start) as usize;
+                    if rel < jw.data.len() {
+                        let avail = (jw.data.len() - rel).min(out.len());
+                        out[..avail].copy_from_slice(&jw.data[rel..rel + avail]);
+                        self.pos += avail as u64;
+                        return Ok(avail);
+                    }
+                    if jw.eof && (g.eof || g.failed) {
+                        return Ok(0);
+                    }
+                }
+            }
+            if (g.eof || g.failed) && g.jump.as_ref().map(|j| j.eof).unwrap_or(true) {
                 return Ok(0);
             }
             let (guard, _) = self
                 .buf
                 .cv
-                .wait_timeout(g, Duration::from_millis(30))
+                .wait_timeout(g, Duration::from_millis(25))
                 .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "lock poisoned"))?;
             g = guard;
         }
@@ -264,6 +397,7 @@ impl Seek for GrowingMediaReader {
             ));
         }
         self.pos = target as u64;
+        self.buf.ensure_offset_accessible(self.pos);
         Ok(self.pos)
     }
 }
@@ -297,7 +431,7 @@ struct ReadyFrame {
 }
 
 /// 100% standalone pure-Rust native media engine:
-/// - Streams progressive MP4 & fragmented DASH MP4 (fMP4) with batched Range downloads
+/// - Continuous plain GET streaming (zero Range-header HTTP 403s) + YouTube `&range=` instant seek jumps
 /// - Pipelined 2-thread H.264 decode + 1ms Windows high-res frame pacing locked to WASAPI audio clock
 /// - Zero WebView, zero iframe, zero FFmpeg/mpv/yt-dlp, zero embed restrictions
 pub struct VideoEngine;
@@ -346,6 +480,8 @@ impl VideoEngine {
                         }
 
                         is_playing = true;
+                        let source_is_audio_only = video_url.is_none() && audio_url.is_some();
+                        audio_only = source_is_audio_only;
 
                         let ui_c = ui_weak.clone();
                         let pip_c = pip_weak.clone();
@@ -353,9 +489,14 @@ impl VideoEngine {
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(app) = ui_c.upgrade() {
                                 app.set_is_playing(true);
+                                app.set_audio_only(source_is_audio_only);
                                 app.set_playback_progress(0.0);
                                 app.set_current_time_text(SharedString::from("0:00"));
-                                app.set_player_status(SharedString::from("Buffering stream..."));
+                                app.set_player_status(SharedString::from(if source_is_audio_only {
+                                    "Starting audio..."
+                                } else {
+                                    "Starting stream..."
+                                }));
                             }
                             if let Some(pip) = pip_c.upgrade() {
                                 pip.set_video_title(SharedString::from(t_clone.as_str()));
@@ -602,6 +743,15 @@ fn parse_content_range_total(header_val: &str) -> Option<u64> {
     header_val.rsplit('/').next()?.trim().parse::<u64>().ok()
 }
 
+fn build_range_url(base: &str, start: u64, end: u64) -> String {
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}range={start}-{end}")
+}
+
+/// Spawns:
+/// 1. Primary continuous stream loader (plain GET from byte 0 -> zero Range-header 403s, fast startup,
+///    automatic `&range=` continuation if TCP closes mid-video).
+/// 2. On-demand sparse seek jump loader (`&range={jump_offset}-{end}`) so seeking to any minute starts in <0.5s.
 fn spawn_media_loader(
     rt: &Arc<Runtime>,
     http: Client,
@@ -610,44 +760,166 @@ fn spawn_media_loader(
     buf: Arc<GrowingMediaBuffer>,
     stop: Arc<AtomicBool>,
 ) {
-    rt.spawn(async move {
-        if !source.starts_with("http://") && !source.starts_with("https://") {
+    if !source.starts_with("http://") && !source.starts_with("https://") {
+        rt.spawn(async move {
             match tokio::fs::read(&source).await {
-                Ok(bytes) => {
+                Ok(bytes) if !bytes.is_empty() => {
                     buf.set_total_len(bytes.len() as u64);
                     buf.append(&bytes);
                     buf.mark_eof();
                 }
+                Ok(_) => buf.mark_failed("Offline file is empty — please re-download.".to_string()),
                 Err(err) => buf.mark_failed(format!("Offline file read failed: {err}")),
             }
-            return;
-        }
+        });
+        return;
+    }
 
-        // 1 MB initial chunk starts playback quickly; 6 MB follow-up chunks minimize HTTP round-trip gaps.
-        const FIRST_CHUNK: u64 = 1_048_576;
-        const NEXT_CHUNK: u64 = 6_291_456;
-        const BATCH_FLUSH_BYTES: usize = 65_536;
+    // Spawn sparse seek jump task
+    let (jump_tx, mut jump_rx) = mpsc::unbounded_channel::<(u64, u64)>();
+    buf.attach_jump_sender(jump_tx);
+
+    let jump_http = http.clone();
+    let jump_source = source.clone();
+    let jump_ua = user_agent.clone();
+    let jump_buf = buf.clone();
+    let jump_stop = stop.clone();
+
+    rt.spawn(async move {
+        let is_googlevideo = jump_source.contains("googlevideo.com");
+        let mut active_task: Option<tokio::task::JoinHandle<()>> = None;
+
+        while let Some((gen_id, start_offset)) = jump_rx.recv().await {
+            if jump_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(prev) = active_task.take() {
+                prev.abort();
+            }
+
+            let h = jump_http.clone();
+            let src = jump_source.clone();
+            let ua = jump_ua.clone();
+            let b = jump_buf.clone();
+            let st = jump_stop.clone();
+
+            active_task = Some(tokio::spawn(async move {
+                const JUMP_CHUNK: u64 = 6_291_456;
+                let mut cur = start_offset;
+                let mut staging = Vec::with_capacity(65_536);
+
+                while !st.load(Ordering::Relaxed) {
+                    let total_opt = b.byte_len();
+                    if let Some(total) = total_opt {
+                        if cur >= total {
+                            break;
+                        }
+                    }
+
+                    let end = match total_opt {
+                        Some(total) if total > 0 => (cur + JUMP_CHUNK - 1).min(total - 1),
+                        _ => cur + JUMP_CHUNK - 1,
+                    };
+
+                    let mut req = if is_googlevideo {
+                        h.get(build_range_url(&src, cur, end))
+                    } else {
+                        h.get(&src).header("Range", format!("bytes={cur}-{end}"))
+                    };
+                    if !ua.is_empty() {
+                        req = req.header("User-Agent", &ua);
+                    }
+
+                    let Ok(resp) = req.send().await else {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    };
+
+                    let status = resp.status();
+                    if !status.is_success() && status.as_u16() != 206 {
+                        break;
+                    }
+
+                    let mut stream = resp.bytes_stream();
+                    let mut got: u64 = 0;
+                    staging.clear();
+
+                    while let Some(item) = stream.next().await {
+                        if st.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        match item {
+                            Ok(bytes) if !bytes.is_empty() => {
+                                got += bytes.len() as u64;
+                                staging.extend_from_slice(&bytes);
+                                let flush_at = if got < 256 * 1024 { 8_192 } else { 65_536 };
+                                if staging.len() >= flush_at {
+                                    b.append_jump(gen_id, &staging);
+                                    staging.clear();
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+
+                    if !staging.is_empty() {
+                        b.append_jump(gen_id, &staging);
+                        staging.clear();
+                    }
+
+                    cur += got;
+                    if got == 0 {
+                        break;
+                    }
+                }
+
+                b.mark_jump_eof(gen_id);
+            }));
+        }
+        if let Some(prev) = active_task.take() {
+            prev.abort();
+        }
+    });
+
+    // Primary stream loader: single continuous plain GET first (avoids Range-header HTTP 403),
+    // automatically resuming via YouTube `&range=` query parameter if the stream disconnects early.
+    rt.spawn(async move {
+        let is_googlevideo = source.contains("googlevideo.com");
+        const RESUME_CHUNK: u64 = 8_388_608;
 
         let mut offset: u64 = 0;
         let mut total_size: Option<u64> = None;
-        let mut staging: Vec<u8> = Vec::with_capacity(BATCH_FLUSH_BYTES * 2);
+        let mut staging: Vec<u8> = Vec::with_capacity(131_072);
+        let mut retries: u32 = 0;
 
         while !stop.load(Ordering::Relaxed) {
             if let Some(total) = total_size {
-                if offset >= total {
+                if offset >= total && total > 0 {
                     break;
                 }
             }
 
-            let chunk_len = if offset == 0 { FIRST_CHUNK } else { NEXT_CHUNK };
-            let end = match total_size {
-                Some(total) => (offset + chunk_len - 1).min(total.saturating_sub(1)),
-                None => offset + chunk_len - 1,
+            // Offset 0: plain continuous GET (zero Range header -> fastest startup + zero 403).
+            // Offset > 0 (resume after TCP drop): native `&range=` query param on googlevideo.com.
+            let using_plain_get = offset == 0;
+            let mut req = if using_plain_get {
+                http.get(&source)
+            } else if is_googlevideo {
+                let end = match total_size {
+                    Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
+                    _ => offset + RESUME_CHUNK - 1,
+                };
+                http.get(build_range_url(&source, offset, end))
+            } else {
+                let end = match total_size {
+                    Some(total) if total > 0 => (offset + RESUME_CHUNK - 1).min(total - 1),
+                    _ => offset + RESUME_CHUNK - 1,
+                };
+                http.get(&source)
+                    .header("Range", format!("bytes={offset}-{end}"))
             };
 
-            let mut req = http
-                .get(&source)
-                .header("Range", format!("bytes={offset}-{end}"));
             if !user_agent.is_empty() {
                 req = req.header("User-Agent", &user_agent);
             }
@@ -655,9 +927,13 @@ fn spawn_media_loader(
             let resp = match req.send().await {
                 Ok(r) => r,
                 Err(err) => {
-                    if offset == 0 {
+                    retries += 1;
+                    if offset == 0 && retries >= 2 {
                         buf.mark_failed(format!("Network error: {err}"));
                         return;
+                    }
+                    if retries >= 5 {
+                        break;
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     continue;
@@ -666,9 +942,55 @@ fn spawn_media_loader(
 
             let status = resp.status();
             if !status.is_success() && status.as_u16() != 206 {
-                buf.mark_failed(format!("Stream rejected (HTTP {})", status.as_u16()));
-                return;
+                // If plain GET failed at offset 0 on googlevideo, retry once with native `&range=`
+                if offset == 0 && is_googlevideo && retries == 0 {
+                    retries += 1;
+                    let ranged = build_range_url(&source, 0, RESUME_CHUNK - 1);
+                    let mut r2 = http.get(&ranged);
+                    if !user_agent.is_empty() {
+                        r2 = r2.header("User-Agent", &user_agent);
+                    }
+                    if let Ok(resp2) = r2.send().await {
+                        if resp2.status().is_success() || resp2.status().as_u16() == 206 {
+                            let mut st2 = resp2.bytes_stream();
+                            let mut got2: u64 = 0;
+                            staging.clear();
+                            while let Some(item) = st2.next().await {
+                                if stop.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                if let Ok(bytes) = item {
+                                    if !bytes.is_empty() {
+                                        got2 += bytes.len() as u64;
+                                        staging.extend_from_slice(&bytes);
+                                        if staging.len() >= 16_384 {
+                                            buf.append(&staging);
+                                            staging.clear();
+                                        }
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            if !staging.is_empty() {
+                                buf.append(&staging);
+                                staging.clear();
+                            }
+                            offset += got2;
+                            if got2 > 0 {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if offset == 0 {
+                    buf.mark_failed(format!("Stream rejected (HTTP {})", status.as_u16()));
+                    return;
+                }
+                break;
             }
+
+            retries = 0;
 
             if let Some(cr) = resp
                 .headers()
@@ -678,7 +1000,7 @@ fn spawn_media_loader(
             {
                 total_size = Some(cr);
                 buf.set_total_len(cr);
-            } else if status.as_u16() == 200 {
+            } else if using_plain_get {
                 if let Some(cl) = resp.content_length() {
                     total_size = Some(cl);
                     buf.set_total_len(cl);
@@ -686,7 +1008,7 @@ fn spawn_media_loader(
             }
 
             let mut stream = resp.bytes_stream();
-            let mut got_this_range: u64 = 0;
+            let mut got_this_req: u64 = 0;
             staging.clear();
 
             while let Some(item) = stream.next().await {
@@ -696,13 +1018,13 @@ fn spawn_media_loader(
                 match item {
                     Ok(bytes) => {
                         if !bytes.is_empty() {
-                            got_this_range += bytes.len() as u64;
+                            got_this_req += bytes.len() as u64;
                             staging.extend_from_slice(&bytes);
-                            // Flush sooner during initial header burst, then batch every 64 KB to cut lock contention
-                            let flush_limit = if offset + got_this_range < 256 * 1024 {
-                                16_384
+                            // Flush every 8 KB during initial 512 KB so playback starts almost instantly!
+                            let flush_limit = if offset + got_this_req < 512 * 1024 {
+                                8_192
                             } else {
-                                BATCH_FLUSH_BYTES
+                                65_536
                             };
                             if staging.len() >= flush_limit {
                                 buf.append(&staging);
@@ -719,8 +1041,17 @@ fn spawn_media_loader(
                 staging.clear();
             }
 
-            offset += got_this_range;
-            if status.as_u16() == 200 || got_this_range == 0 {
+            offset += got_this_req;
+
+            // If we got all bytes (or unknown total and plain GET finished cleanly), we're done
+            if got_this_req == 0 {
+                break;
+            }
+            if let Some(total) = total_size {
+                if offset >= total {
+                    break;
+                }
+            } else if using_plain_get {
                 break;
             }
         }
@@ -758,8 +1089,35 @@ fn spawn_playback_workers(
         stop.clone(),
     );
 
-    if audio_only {
+    if audio_only || video_buf_opt.is_none() {
         set_ui_status(&ui_weak, "Audio-only playback active");
+        let clk_stop = stop;
+        let clk_ms = audio_clock_ms;
+        let clk_pos = position_shared;
+        let clk_dur = duration_shared;
+        let clk_ui = ui_weak;
+        std::thread::spawn(move || {
+            let mut last_sec = u64::MAX;
+            while !clk_stop.load(Ordering::Relaxed) {
+                let ms = clk_ms.load(Ordering::Relaxed);
+                clk_pos.store(ms, Ordering::Relaxed);
+                let sec = ms / 1000;
+                if sec != last_sec {
+                    last_sec = sec;
+                    let total_secs = clk_dur.lock().map(|g| *g).unwrap_or(240.0).max(1.0);
+                    let progress = (ms as f64 / (total_secs * 1000.0)).clamp(0.0, 1.0) as f32;
+                    let time_str = format!("{}:{:02}", sec / 60, sec % 60);
+                    let ui_c = clk_ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_playback_progress(progress);
+                            app.set_current_time_text(SharedString::from(time_str.as_str()));
+                        }
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
         return;
     }
 
@@ -836,7 +1194,6 @@ fn spawn_playback_workers(
                 };
 
                 if frame.dts_ms <= now_ms {
-                    // Drop severely stale frame so video immediately snaps back in sync with audio
                     if now_ms.saturating_sub(frame.dts_ms) > 70 && last_displayed_sec != u64::MAX {
                         continue 'frames;
                     }
@@ -845,7 +1202,6 @@ fn spawn_playback_workers(
 
                 let wait_ms = frame.dts_ms - now_ms;
                 if wait_ms > 2000 {
-                    // Discontinuity or seek jump — re-anchor wall clock
                     wall_origin = Instant::now();
                     paused_accum = Duration::ZERO;
                     base_dts = Some(frame.dts_ms);
@@ -857,7 +1213,6 @@ fn spawn_playback_workers(
 
             pres_pos.store(frame.dts_ms, Ordering::Relaxed);
 
-            // UI backpressure: never flood Slint's event loop if the previous frame is still uploading
             if frame_pending
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
@@ -880,7 +1235,7 @@ fn spawn_playback_workers(
             let rgba_buf = frame.rgba;
             let ambient = frame.ambient;
 
-            let _ = slint::invoke_from_event_loop(move || {
+            if slint::invoke_from_event_loop(move || {
                 let img = Image::from_rgba8(rgba_buf);
                 if let Some(app) = ui_c.upgrade() {
                     app.set_video_frame(img.clone());
@@ -898,7 +1253,11 @@ fn spawn_playback_workers(
                     }
                 }
                 pending_done.store(false, Ordering::Release);
-            });
+            })
+            .is_err()
+            {
+                frame_pending.store(false, Ordering::Release);
+            }
         }
     });
 
@@ -908,7 +1267,7 @@ fn spawn_playback_workers(
         let mut track_opt: Option<Mp4VideoTrack> = None;
 
         while Instant::now() < parse_deadline && !stop.load(Ordering::Relaxed) {
-            video_buf.wait_for_at_least(96 * 1024, &stop, Duration::from_millis(160));
+            video_buf.wait_for_at_least(32 * 1024, &stop, Duration::from_millis(80));
             if let Some(Ok(parsed)) = video_buf.with_bytes(Mp4VideoTrack::parse) {
                 if !parsed.samples.is_empty() || video_buf.is_finished() {
                     track_opt = Some(parsed);
@@ -921,7 +1280,7 @@ fn spawn_playback_workers(
                 }
                 break;
             }
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(20));
         }
 
         let Some(mut track) = track_opt else {
@@ -934,14 +1293,31 @@ fn spawn_playback_workers(
             return;
         };
 
+        let parsed_dur = track.duration_secs.max(1.0);
         if let Ok(mut d) = duration_shared.lock() {
-            *d = track.duration_secs.max(1.0);
+            *d = parsed_dur;
         }
+        let dur_secs_u64 = parsed_dur as u64;
+        let dur_label = format!("{}:{:02}", dur_secs_u64 / 60, dur_secs_u64 % 60);
+        let ui_dur = ui_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = ui_dur.upgrade() {
+                if app.get_duration_text().is_empty() || app.get_duration_text().as_str() == "0:00"
+                {
+                    app.set_duration_text(SharedString::from(dur_label.as_str()));
+                }
+            }
+        });
 
         let mut decoder = H264Decoder::new();
         let start_idx = track.find_keyframe_index_for_ms(start_ms);
         let mut idx = start_idx;
         let mut decoded_count: u64 = 0;
+
+        // If seeking far ahead into a progressive MP4, immediately prefetch the jump window!
+        if let Some(first_sample) = track.samples.get(start_idx) {
+            video_buf.ensure_offset_accessible(first_sample.offset as u64);
+        }
 
         loop {
             if stop.load(Ordering::Relaxed) {
@@ -972,29 +1348,29 @@ fn spawn_playback_workers(
             }
 
             let sample = track.samples[idx].clone();
-            let sample_end = sample.offset.saturating_add(sample.size);
+            let include_headers = sample.is_keyframe || idx == start_idx;
+            idx += 1;
 
-            if !video_buf.wait_for_range(sample_end, &stop, Duration::from_secs(10)) {
+            // Read sample transparently from either the continuous head buffer OR an instant sparse jump window
+            let Some(raw_sample) = video_buf.read_exact_slice(
+                sample.offset,
+                sample.size,
+                &stop,
+                Duration::from_secs(12),
+            ) else {
                 if video_buf.is_finished() {
                     break;
                 }
                 continue;
-            }
+            };
 
-            let au_opt = video_buf
-                .with_bytes(|b| track.extract_annex_b_sample(b, idx, idx == start_idx))
-                .flatten();
-            idx += 1;
-
-            let Some(au) = au_opt else {
+            let Some(au) = track.extract_annex_b_from_raw(&raw_sample, include_headers) else {
                 continue;
             };
 
             if let Ok(Some(frame)) = decoder.decode(&au) {
                 decoded_count += 1;
 
-                // Smart frame-drop catch-up: keep H.264 reference state intact above,
-                // but skip expensive YUV->RGBA conversion when already >50ms behind the audio clock.
                 if decoded_count > 1 && audio_clock_active.load(Ordering::Relaxed) {
                     let audio_now = audio_clock_ms.load(Ordering::Relaxed);
                     if sample.dts_ms + 50 < audio_now {
@@ -1010,7 +1386,6 @@ fn spawn_playback_workers(
                     &frame.v,
                 );
 
-                // Sample ambient color roughly once per second (every 24 frames) to keep GPU fill-rate minimal
                 let ambient = if decoded_count == 1 || decoded_count % 24 == 0 {
                     Some(sample_ambient_rgb(
                         frame.width as usize,

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Download, Plus, RefreshCw, Tv } from 'lucide-react';
+import { ArrowLeft, Plus, RefreshCw, Tv } from 'lucide-react';
 import type { ChannelProfile, VideoItem } from '../types';
+import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 interface ChannelViewProps {
   channelQuery: string;
   onBack: () => void;
   onPlayVideo: (video: VideoItem, queue: VideoItem[]) => void;
-  onDownloadVideo: (video: VideoItem) => void;
+  onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
 }
 
@@ -211,14 +212,11 @@ export function ChannelView({
                     >
                       <Plus className="h-3.5 w-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onDownloadVideo(video)}
-                      className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                      title="Download"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                    </button>
+                    <HoldSlideDownloadButton
+                      video={video}
+                      onSelectQuality={onDownloadVideo}
+                      className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                    />
                   </div>
                 </div>
               </div>

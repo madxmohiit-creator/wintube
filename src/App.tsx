@@ -340,8 +340,21 @@ export default function App() {
         );
         return;
       }
-      const isOpus = quality.toLowerCase().includes('audio') || quality.toLowerCase().includes('opus');
-      const totalMb = quality.includes('2160') ? 320 : isOpus ? 14 : 96;
+      const lower = quality.toLowerCase();
+      const isOpus = lower.includes('audio') || lower.includes('opus');
+      const mins = Math.max(1.5, (video.durationSeconds || 300) / 60);
+      const mbPerMin = lower.includes('2160') || lower.includes('4k')
+        ? 52
+        : lower.includes('1080')
+          ? 21
+          : lower.includes('720')
+            ? 11.5
+            : lower.includes('480')
+              ? 5.8
+              : lower.includes('360')
+                ? 3.4
+                : 1.2;
+      const totalMb = Math.max(4, Math.round(mins * mbPerMin));
       const safeFile = video.title.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40);
       const task: DownloadTask = {
         id: `dl-${Date.now()}`,
@@ -357,7 +370,7 @@ export default function App() {
         createdAt: new Date().toISOString().slice(0, 10),
       };
       setDownloads((prev) => [task, ...prev]);
-      showToast(`Downloading "${video.title}"`);
+      showToast(`Downloading "${video.title}" (${quality})`);
     },
     [downloads, registerVideos, showToast]
   );
@@ -543,7 +556,7 @@ export default function App() {
                 channelQuery={activeChannelName}
                 onBack={() => setActiveChannelName(null)}
                 onPlayVideo={(v, q) => handlePlayVideo(v, q)}
-                onDownloadVideo={(v) => handleEnqueueDownload(v)}
+                onDownloadVideo={handleEnqueueDownload}
                 onAddToPlaylist={(v) => {
                   registerVideos([v]);
                   setPlaylistModalVideo(v);
@@ -572,7 +585,7 @@ export default function App() {
                   onRefresh={() => void fetchHomeFeed(topic, watchHistory)}
                   onClearHistory={handleResetAlgorithmCache}
                   onPlayVideo={(v) => handlePlayVideo(v, offlineMode ? offlineVideos : homeVideos)}
-                  onDownloadVideo={(v) => handleEnqueueDownload(v)}
+                  onDownloadVideo={handleEnqueueDownload}
                   onAddToPlaylist={(v) => {
                     registerVideos([v]);
                     setPlaylistModalVideo(v);
@@ -591,7 +604,7 @@ export default function App() {
                   offlineMode={offlineMode}
                   offlineVideos={offlineVideos}
                   onPlayVideo={(v) => handlePlayVideo(v)}
-                  onDownloadVideo={(v) => handleEnqueueDownload(v)}
+                  onDownloadVideo={handleEnqueueDownload}
                   onAddToPlaylist={(v) => {
                     registerVideos([v]);
                     setPlaylistModalVideo(v);
@@ -669,7 +682,7 @@ export default function App() {
                     setDownloads((prev) => prev.filter((d) => d.id !== id));
                   }}
                   onPlayOffline={(v) => {
-                    setOfflineMode(true);
+                    setOfflineMode(false);
                     handlePlayVideo(v, offlineVideos);
                   }}
                 />
@@ -695,18 +708,6 @@ export default function App() {
       <FloatingDock
         activeView={activeView}
         onSelectView={selectView}
-        offlineMode={offlineMode}
-        onToggleOffline={() => {
-          setOfflineMode((prev) => {
-            const next = !prev;
-            if (next) {
-              if (playerMode === 'cinema' && activeVideo) setPlayerMode('pip');
-              setActiveView('home');
-            }
-            return next;
-          });
-          setDockFolded(false);
-        }}
         activeDownloadCount={activeDownloadCount}
         onOpenShortcuts={() => setShowShortcuts(true)}
         folded={dockFolded}

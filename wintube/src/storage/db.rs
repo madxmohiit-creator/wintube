@@ -203,13 +203,13 @@ impl Database {
         Ok(guard.downloads.clone())
     }
 
-    pub fn find_completed_download_path(&self, video_id: &str) -> Result<Option<String>> {
+    pub fn find_completed_download(&self, video_id: &str) -> Result<Option<StoredDownload>> {
         let guard = self.state.lock().unwrap();
         Ok(guard
             .downloads
             .iter()
             .find(|d| d.video_id == video_id && d.status == "completed")
-            .map(|d| d.file_path.clone()))
+            .cloned())
     }
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {

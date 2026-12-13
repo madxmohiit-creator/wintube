@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Download,
@@ -6,16 +7,12 @@ import {
   ListVideo,
   Search,
   Settings,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import type { AppView } from '../types';
 
 interface FloatingDockProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
-  offlineMode: boolean;
-  onToggleOffline: () => void;
   activeDownloadCount: number;
   onOpenShortcuts: () => void;
   folded: boolean;
@@ -38,38 +35,93 @@ const DOCK_ITEMS: Array<{
 export function FloatingDock({
   activeView,
   onSelectView,
-  offlineMode,
-  onToggleOffline,
   activeDownloadCount,
   onOpenShortcuts,
   folded,
   onUnfold,
 }: FloatingDockProps) {
   const activeItem = DOCK_ITEMS.find((item) => item.id === activeView) ?? DOCK_ITEMS[0];
-  const isOfflinePrimary = offlineMode && activeView === 'home';
-  const FoldedIcon = isOfflinePrimary ? WifiOff : activeItem.icon;
-  const foldedLabel = isOfflinePrimary ? 'Offline' : activeItem.label;
+  const FoldedIcon = activeItem.icon;
+  const foldedLabel = activeItem.label;
+
+  // Telegram X / iOS Liquid-Glass Hold -> Slide -> Release across dock tabs (both folded & expanded)
+  const navRef = useRef<HTMLElement>(null);
+  const tabsTrackRef = useRef<HTMLDivElement>(null);
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pointerDownXRef = useRef<number | null>(null);
+  const startedFromFoldedRef = useRef(false);
+  const didSlideRef = useRef(false);
+  const [slidePreviewId, setSlidePreviewId] = useState<AppView | null>(null);
+
+  const pickTabAtClientX = (clientX: number): AppView | null => {
+    for (let i = 0; i < DOCK_ITEMS.length; i++) {
+      const btn = tabButtonRefs.current[i];
+      if (!btn) continue;
+      const rect = btn.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right) {
+        return DOCK_ITEMS[i].id;
+      }
+    }
+    const track = tabsTrackRef.current;
+    if (track) {
+      const rect = track.getBoundingClientRect();
+      if (rect.width > 10) {
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        const idx = Math.min(DOCK_ITEMS.length - 1, Math.floor(ratio * DOCK_ITEMS.length));
+        return DOCK_ITEMS[idx].id;
+      }
+    }
+    return null;
+  };
+
+  const highlightedView: AppView = slidePreviewId ?? activeView;
 
   return (
     <div className="fixed bottom-4 left-1/2 z-40 -translate-x-1/2 max-w-[96vw]">
       <motion.nav
+        ref={navRef}
         layout
-        transition={{ type: 'spring', stiffness: 440, damping: 34 }}
+        transition={{ type: 'spring', stiffness: 320, damping: 32 }}
         aria-label="Floating navigation"
-        className={`glass-dock flex items-center overflow-hidden ${
+        onPointerMove={(e) => {
+          if (!startedFromFoldedRef.current || pointerDownXRef.current === null) return;
+          if (Math.abs(e.clientX - pointerDownXRef.current) > 8) {
+            didSlideRef.current = true;
+          }
+          const hit = pickTabAtClientX(e.clientX);
+          if (hit && hit !== slidePreviewId) {
+            setSlidePreviewId(hit);
+          }
+        }}
+        onPointerUp={(e) => {
+          if (!startedFromFoldedRef.current) return;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          const target = didSlideRef.current
+            ? slidePreviewId ?? pickTabAtClientX(e.clientX)
+            : null;
+          startedFromFoldedRef.current = false;
+          pointerDownXRef.current = null;
+          didSlideRef.current = false;
+          setSlidePreviewId(null);
+          if (target) {
+            onSelectView(target);
+          }
+        }}
+        onPointerCancel={() => {
+          if (!startedFromFoldedRef.current) return;
+          startedFromFoldedRef.current = false;
+          pointerDownXRef.current = null;
+          didSlideRef.current = false;
+          setSlidePreviewId(null);
+        }}
+        className={`glass-dock flex items-center overflow-hidden touch-none select-none ${
           folded
             ? 'h-14 w-14 justify-center rounded-full p-0'
             : 'gap-1 rounded-[26px] px-2 py-1.5'
         }`}
-        style={
-          folded
-            ? {
-                borderColor: isOfflinePrimary
-                  ? 'rgba(245, 158, 11, 0.55)'
-                  : 'var(--at-accent)',
-              }
-            : undefined
-        }
+        style={folded ? { borderColor: 'var(--at-accent)' } : undefined}
       >
         <AnimatePresence mode="wait" initial={false}>
           {folded ? (
@@ -80,16 +132,29 @@ export function FloatingDock({
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.72, opacity: 0 }}
               transition={{ duration: 0.16 }}
-              onClick={onUnfold}
+              onPointerDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                startedFromFoldedRef.current = true;
+                pointerDownXRef.current = e.clientX;
+                didSlideRef.current = false;
+                try {
+                  navRef.current?.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore synthetic events
+                }
+                onUnfold();
+              }}
+              onClick={() => {
+                if (!startedFromFoldedRef.current) onUnfold();
+              }}
               className="flex h-14 w-14 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-              title={`${foldedLabel} — tap to expand navigation`}
-              aria-label={`Expand navigation (${foldedLabel})`}
+              title={`${foldedLabel} — hold & slide to switch tab, or tap to expand`}
+              aria-label={`Hold and slide to navigate (${foldedLabel})`}
             >
               <FoldedIcon
                 className="h-5 w-5"
-                style={{
-                  color: isOfflinePrimary ? '#fbbf24' : 'var(--at-accent-text)',
-                }}
+                style={{ color: 'var(--at-accent-text)' }}
               />
             </motion.button>
           ) : (
@@ -99,65 +164,108 @@ export function FloatingDock({
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.94 }}
               transition={{ duration: 0.16 }}
-              className="flex items-center gap-1"
+              className="flex items-center gap-1 select-none"
             >
-              {DOCK_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isActive =
-                  activeView === item.id && !(item.id === 'home' && offlineMode);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onSelectView(item.id)}
-                    className={`relative flex items-center gap-2 rounded-[20px] px-3.5 py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
-                      isActive ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                    title={`${item.label} (${item.shortcut})`}
-                  >
-                    {isActive && (
-                      <motion.span
-                        layoutId="wintube-dock-pill"
-                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                        className="absolute inset-0 -z-10 rounded-[20px] border border-white/15"
-                        style={{ backgroundColor: 'var(--at-accent-soft)' }}
+              {/* Slide-to-Select Interactive Tab Strip */}
+              <div
+                ref={tabsTrackRef}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  pointerDownXRef.current = e.clientX;
+                  didSlideRef.current = false;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  const hit = pickTabAtClientX(e.clientX);
+                  if (hit) setSlidePreviewId(hit);
+                }}
+                onPointerMove={(e) => {
+                  if (startedFromFoldedRef.current || pointerDownXRef.current === null) return;
+                  if (Math.abs(e.clientX - pointerDownXRef.current) > 8) {
+                    didSlideRef.current = true;
+                  }
+                  const hit = pickTabAtClientX(e.clientX);
+                  if (hit && hit !== slidePreviewId) {
+                    setSlidePreviewId(hit);
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (startedFromFoldedRef.current) return;
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  const target = slidePreviewId ?? pickTabAtClientX(e.clientX);
+                  pointerDownXRef.current = null;
+                  setSlidePreviewId(null);
+                  if (target) {
+                    onSelectView(target);
+                  }
+                }}
+                onPointerCancel={() => {
+                  if (startedFromFoldedRef.current) return;
+                  pointerDownXRef.current = null;
+                  didSlideRef.current = false;
+                  setSlidePreviewId(null);
+                }}
+                className="flex items-center gap-1 touch-none"
+                title="Hold & slide across tabs to switch views"
+              >
+                {DOCK_ITEMS.map((item, idx) => {
+                  const Icon = item.icon;
+                  const isActive = highlightedView === item.id;
+                  const isSlidingHere = slidePreviewId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onClick={(e) => {
+                        if (didSlideRef.current) {
+                          e.preventDefault();
+                          didSlideRef.current = false;
+                          return;
+                        }
+                        onSelectView(item.id);
+                      }}
+                      className={`relative flex items-center gap-2 rounded-[20px] px-3.5 py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+                        isActive ? 'text-white' : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                      title={`${item.label} (${item.shortcut}) — hold & slide across dock`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="wintube-dock-pill"
+                          animate={{ scale: isSlidingHere ? 1.07 : 1 }}
+                          transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                          className="absolute inset-0 -z-10 rounded-[20px] border border-white/20"
+                          style={{
+                            backgroundColor: 'var(--at-accent-soft)',
+                            boxShadow: isSlidingHere
+                              ? '0 4px 18px -2px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28)'
+                              : 'inset 0 1px 0 rgba(255,255,255,0.18)',
+                          }}
+                        />
+                      )}
+                      <Icon
+                        className="h-4 w-4 shrink-0"
+                        style={isActive ? { color: 'var(--at-accent-text)' } : undefined}
                       />
-                    )}
-                    <Icon
-                      className="h-4 w-4 shrink-0"
-                      style={isActive ? { color: 'var(--at-accent-text)' } : undefined}
-                    />
-                    <span className="hidden sm:inline">{item.label}</span>
-                    {item.id === 'downloads' && activeDownloadCount > 0 && (
-                      <span className="font-mono text-[11px] tabular-nums text-white/90">
-                        ({activeDownloadCount})
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                      <span className="hidden sm:inline">{item.label}</span>
+                      {item.id === 'downloads' && activeDownloadCount > 0 && (
+                        <span className="font-mono text-[11px] tabular-nums text-white/90">
+                          ({activeDownloadCount})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
               <div className="mx-1 h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
-
-              <button
-                type="button"
-                onClick={onToggleOffline}
-                className={`flex items-center gap-1.5 rounded-[20px] px-3 py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
-                  offlineMode
-                    ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/5'
-                }`}
-                title="Toggle offline viewing mode"
-              >
-                {offlineMode ? (
-                  <WifiOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Wifi className="h-3.5 w-3.5" />
-                )}
-                <span className="hidden md:inline">
-                  {offlineMode ? 'Offline' : 'Online'}
-                </span>
-              </button>
 
               <button
                 type="button"
