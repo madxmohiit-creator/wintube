@@ -26,24 +26,44 @@ export component ChannelView inherits VerticalLayout {
 
         Rectangle {
             height: 36px;
-            width: 108px;
+            width: 96px;
             border-radius: Theme.radius-sm;
             background: back-ta.has-hover ? #ffffff1e : Theme.surface-glass;
             border-width: 1px;
             border-color: Theme.border-hairline;
 
             back-ta := TouchArea {
+                width: 100%;
+                height: 100%;
                 mouse-cursor: pointer;
                 clicked => { root.close-channel(); }
             }
 
-            Text {
-                text: "← Back";
-                color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
+                        stroke: Theme.text-primary;
+                        stroke-width: 2.2px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: "Back";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -149,13 +169,35 @@ export component ChannelView inherits VerticalLayout {
                             clicked => { root.toggle-subscribe(); }
                         }
 
-                        Text {
-                            text: root.is-subscribed ? "✓ Subscribed" : "+ Subscribe";
-                            color: #ffffff;
-                            font-size: 13px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: root.is-subscribed
+                                        ? "M 5 12 L 10 17 L 19 7"
+                                        : "M 12 5 L 12 19 M 5 12 L 19 12";
+                                    stroke: #ffffff;
+                                    stroke-width: 2.3px;
+                                    fill: transparent;
+                                }
+                            }
+
+                            Text {
+                                text: root.is-subscribed ? "Subscribed" : "Subscribe";
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }

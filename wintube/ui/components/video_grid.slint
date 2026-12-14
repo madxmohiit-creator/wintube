@@ -129,56 +129,83 @@ component VideoTile inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 5px;
+                    spacing: 6px;
 
+                    // Add to Play Queue
                     Rectangle {
                         width: 28px;
-                        height: 24px;
-                        border-radius: 6px;
+                        height: 26px;
+                        border-radius: 7px;
                         background: q-btn.has-hover ? Theme.accent-soft : #ffffff12;
-                        border-width: q-btn.has-hover ? 1px : 0px;
-                        border-color: Theme.accent;
+                        border-width: 1px;
+                        border-color: q-btn.has-hover ? Theme.accent : #ffffff14;
+                        animate background { duration: 140ms; }
+                        animate border-color { duration: 140ms; }
+
                         q-btn := TouchArea {
                             width: 100%;
                             height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.add-to-queue(root.item.id); }
                         }
-                        Text {
-                            text: "+Q";
-                            color: q-btn.has-hover ? Theme.accent : Theme.text-primary;
-                            font-size: 10px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 3 6 L 14 6 M 3 11 L 14 11 M 3 16 L 10 16 M 17 13 L 17 21 M 13 17 L 21 17";
+                            stroke: q-btn.has-hover ? Theme.accent : Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
                         }
                     }
 
+                    // Save to Playlist (Bookmark)
                     Rectangle {
-                        width: 26px;
-                        height: 24px;
-                        border-radius: 6px;
-                        background: pl-btn.has-hover ? #ffffff26 : #ffffff12;
+                        width: 28px;
+                        height: 26px;
+                        border-radius: 7px;
+                        background: pl-btn.has-hover ? #ffffff24 : #ffffff12;
+                        border-width: 1px;
+                        border-color: pl-btn.has-hover ? Theme.border-strong : #ffffff14;
+                        animate background { duration: 140ms; }
+                        animate border-color { duration: 140ms; }
+
                         pl-btn := TouchArea {
                             width: 100%;
                             height: 100%;
                             mouse-cursor: pointer;
                             clicked => { root.add-to-playlist(root.item.id); }
                         }
-                        Text {
-                            text: "+";
-                            color: Theme.text-primary;
-                            font-size: 14px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 6 3 L 18 3 L 18 21 L 12 16.5 L 6 21 Z";
+                            stroke: pl-btn.has-hover ? #ffffff : Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
                         }
                     }
 
+                    // Download for Offline (Click or Hold for Radial Quality Wheel)
                     Rectangle {
-                        width: 26px;
-                        height: 24px;
-                        border-radius: 6px;
+                        width: 28px;
+                        height: 26px;
+                        border-radius: 7px;
                         background: (dl-btn.has-hover || dl-btn.pressed) ? Theme.accent : #ffffff12;
+                        border-width: 1px;
+                        border-color: (dl-btn.has-hover || dl-btn.pressed) ? Theme.accent : #ffffff14;
+                        animate background { duration: 140ms; }
+                        animate border-color { duration: 140ms; }
+
                         dl-btn := TouchArea {
                             width: 100%;
                             height: 100%;
@@ -209,16 +236,43 @@ component VideoTile inherits Rectangle {
                                 }
                             }
                         }
-                        Text {
-                            text: "↓";
-                            color: Theme.text-primary;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15.2 L 16.5 10.5 M 4 18 L 4 20 L 20 20 L 20 18";
+                            stroke: #ffffff;
+                            stroke-width: 2px;
+                            fill: transparent;
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Floating Action Hover Tooltip inside card so every icon is instantly understandable
+    if q-btn.has-hover || pl-btn.has-hover || dl-btn.has-hover: Rectangle {
+        x: parent.width - self.width - 10px;
+        y: parent.height - 46px - self.height;
+        width: Math.min(parent.width - 20px, tip-txt.preferred-width + 18px);
+        height: 24px;
+        border-radius: 6px;
+        background: #070b14eb;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        tip-txt := Text {
+            text: q-btn.has-hover ? "Add to Queue" : pl-btn.has-hover ? "Save to Playlist" : "Download · Hold for quality";
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -364,17 +418,25 @@ component SkeletonTile inherits Rectangle {
                     spacing: 6px;
 
                     ShimmerBox {
-                        width: 26px;
-                        height: 24px;
-                        border-radius: 6px;
+                        width: 28px;
+                        height: 26px;
+                        border-radius: 7px;
                         phase: root.phase;
                         base-color: #ffffff0c;
                     }
 
                     ShimmerBox {
-                        width: 26px;
-                        height: 24px;
-                        border-radius: 6px;
+                        width: 28px;
+                        height: 26px;
+                        border-radius: 7px;
+                        phase: root.phase;
+                        base-color: #ffffff0c;
+                    }
+
+                    ShimmerBox {
+                        width: 28px;
+                        height: 26px;
+                        border-radius: 7px;
                         phase: root.phase;
                         base-color: #ffffff0c;
                     }

@@ -1275,6 +1275,51 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
         }
         spawn_topic_feed(s.clone(), 0);
     });
+
+    let s = state.clone();
+    ui.on_reset_all_settings(move || {
+        let def = ThemeSettings::default();
+        let _ = def.save(&s.db);
+
+        s.sponsorblock_enabled
+            .store(def.sponsorblock_enabled, Ordering::Relaxed);
+        s.resume_playback
+            .store(def.resume_playback, Ordering::Relaxed);
+        s.autoplay_up_next
+            .store(def.autoplay_up_next, Ordering::Relaxed);
+        s.captions_enabled
+            .store(def.captions_enabled, Ordering::Relaxed);
+        s.minimize_to_tray
+            .store(def.minimize_to_tray, Ordering::Relaxed);
+        s.history_enabled
+            .store(def.history_enabled, Ordering::Relaxed);
+        *s.speed_idx.lock() = 2; // 1.0x
+
+        s.engine.send(PlayerCommand::SetVolume(def.volume));
+        s.engine.send(PlayerCommand::SetSpeed(1.0));
+
+        if let Some(app) = s.ui.upgrade() {
+            app.global::<Theme>().set_preset_index(def.preset_index);
+            app.global::<Theme>()
+                .set_vibrancy_mode(SharedString::from(def.vibrancy_mode.as_str()));
+            apply_windows_glass(&app, &def.vibrancy_mode);
+            app.set_ambient_mode(def.ambient_mode);
+            app.set_sponsorblock_enabled(def.sponsorblock_enabled);
+            app.set_resume_playback(def.resume_playback);
+            app.set_autoplay_up_next(def.autoplay_up_next);
+            app.set_captions_enabled(def.captions_enabled);
+            app.set_caption_font_size(def.caption_font_size);
+            app.set_minimize_to_tray(def.minimize_to_tray);
+            app.set_history_enabled(def.history_enabled);
+            app.set_volume(def.volume);
+            app.set_speed_label(SharedString::from("1×"));
+            app.set_dock_width(def.dock_width);
+            app.set_dock_height(def.dock_height);
+            app.set_settings_status(SharedString::from(
+                "All settings restored to factory defaults.",
+            ));
+        }
+    });
 }
 
 fn start_video_playback(s: AppState, vid: String) {

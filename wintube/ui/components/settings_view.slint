@@ -446,11 +446,13 @@ export component SettingsView inherits VerticalLayout {
     callback clear-all-history();
     callback reset-algorithm-cache();
     callback clear-media-cache();
+    callback reset-all-settings();
 
     spacing: 18px;
 
     HorizontalLayout {
         alignment: space-between;
+        spacing: 16px;
 
         VerticalLayout {
             spacing: 4px;
@@ -464,6 +466,57 @@ export component SettingsView inherits VerticalLayout {
                 text: "Customize playback, SponsorBlock, system tray, floating dock, and privacy controls.";
                 color: Theme.text-secondary;
                 font-size: 13px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 182px;
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: rst-hdr-ta.has-hover ? #ef444432 : Theme.surface-glass;
+                border-width: 1px;
+                border-color: rst-hdr-ta.has-hover ? #ef4444 : Theme.border-strong;
+                animate background { duration: 150ms; }
+                animate border-color { duration: 150ms; }
+
+                rst-hdr-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.reset-all-settings(); }
+                }
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 7px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 4 12 A 8 8 0 1 0 6.5 6.2 M 4 4 L 4 9 L 9 9";
+                            stroke: rst-hdr-ta.has-hover ? #fca5a5 : Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+                    }
+
+                    Text {
+                        text: "Reset All to Defaults";
+                        color: rst-hdr-ta.has-hover ? #ffffff : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
             }
         }
     }
@@ -1135,6 +1188,59 @@ export component SettingsView inherits VerticalLayout {
                                     color: Theme.text-primary;
                                     font-size: 12px;
                                     font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border-hairline;
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: "Reset All Settings to Defaults";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Restores theme, Windows glass, floating dock size, volume, playback toggles (SponsorBlock On, Resume On, History On, Minimize to Tray Off), and subtitle size to default values.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 176px;
+                                height: 36px;
+                                border-radius: Theme.radius-sm;
+                                background: rst-all-ta.has-hover ? #ef4444 : #ef44442e;
+                                border-width: 1px;
+                                border-color: #ef4444;
+                                animate background { duration: 140ms; }
+
+                                rst-all-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reset-all-settings(); }
+                                }
+
+                                Text {
+                                    text: "Reset to Defaults";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }

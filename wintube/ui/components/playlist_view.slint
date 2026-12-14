@@ -115,7 +115,7 @@ export component PlaylistManagerView inherits VerticalLayout {
                     }
 
                     Rectangle {
-                        width: 112px;
+                        width: 118px;
                         height: 34px;
                         border-radius: 8px;
                         background: dlv-ta.has-hover ? #ffffff22 : #ffffff12;
@@ -127,18 +127,36 @@ export component PlaylistManagerView inherits VerticalLayout {
                             mouse-cursor: pointer;
                             clicked => { root.download-playlist(pl.id, false); }
                         }
-                        Text {
-                            text: "↓ Save Video";
-                            color: Theme.text-primary;
-                            font-size: 11px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15.2 L 16.5 10.5 M 4 18 L 4 20 L 20 20 L 20 18";
+                                    stroke: Theme.text-primary;
+                                    stroke-width: 2px;
+                                    fill: transparent;
+                                }
+                            }
+                            Text {
+                                text: "Save Video";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 
                     Rectangle {
-                        width: 110px;
+                        width: 116px;
                         height: 34px;
                         border-radius: 8px;
                         background: dla-ta.has-hover ? #ffffff22 : #ffffff12;
@@ -150,13 +168,31 @@ export component PlaylistManagerView inherits VerticalLayout {
                             mouse-cursor: pointer;
                             clicked => { root.download-playlist(pl.id, true); }
                         }
-                        Text {
-                            text: "♪ Save Audio";
-                            color: Theme.text-primary;
-                            font-size: 11px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M 9 17 L 9 6 L 19 4 L 19 15 M 9 17 A 2.5 2.5 0 1 1 6.5 14.5 A 2.5 2.5 0 0 1 9 17 Z M 19 15 A 2.5 2.5 0 1 1 16.5 12.5 A 2.5 2.5 0 0 1 19 15 Z";
+                                    stroke: Theme.text-primary;
+                                    stroke-width: 2px;
+                                    fill: transparent;
+                                }
+                            }
+                            Text {
+                                text: "Save Audio";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 

@@ -188,6 +188,7 @@ export component AppWindow inherits Window {
     callback clear-all-history();
     callback reset-algorithm-cache();
     callback clear-media-cache();
+    callback reset-all-settings();
 
     property <int> grid-columns: root.width >= 1520px ? 5 : root.width >= 1180px ? 4 : root.width >= 860px ? 3 : 2;
     property <length> last-scroll-y: 0px;
@@ -953,6 +954,7 @@ export component AppWindow inherits Window {
                         clear-all-history => { root.clear-all-history(); }
                         reset-algorithm-cache => { root.reset-algorithm-cache(); }
                         clear-media-cache => { root.clear-media-cache(); }
+                        reset-all-settings => { root.reset-all-settings(); }
                     }
                 }
             }

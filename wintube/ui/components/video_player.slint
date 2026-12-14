@@ -419,7 +419,7 @@ export component PlayerStage inherits Rectangle {
                         alignment: start;
 
                         Rectangle {
-                            width: 68px;
+                            width: 78px;
                             height: 30px;
                             border-radius: 7px;
                             background: Theme.accent;
@@ -429,13 +429,32 @@ export component PlayerStage inherits Rectangle {
                                 mouse-cursor: pointer;
                                 clicked => { root.toggle-play(); }
                             }
-                            Text {
-                                text: root.is-playing ? "Pause" : "Play";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                alignment: center;
+                                spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Path {
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: root.is-playing
+                                            ? "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z"
+                                            : "M 6 4 L 20 12 L 6 20 Z";
+                                        fill: #ffffff;
+                                        stroke: transparent;
+                                    }
+                                }
+                                Text {
+                                    text: root.is-playing ? "Pause" : "Play";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
 
@@ -500,7 +519,7 @@ export component PlayerStage inherits Rectangle {
                             alignment: center;
 
                             Rectangle {
-                                width: 54px;
+                                width: 64px;
                                 height: 30px;
                                 border-radius: 7px;
                                 background: root.is-muted ? #ef444438 : (mute-ta.has-hover ? #ffffff26 : #ffffff14);
@@ -510,13 +529,33 @@ export component PlayerStage inherits Rectangle {
                                     mouse-cursor: pointer;
                                     clicked => { root.toggle-mute(); }
                                 }
-                                Text {
-                                    text: root.is-muted ? "Muted" : Math.round(root.volume * 100) + "%";
-                                    color: Theme.text-primary;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                HorizontalLayout {
+                                    width: 100%;
+                                    height: 100%;
+                                    alignment: center;
+                                    spacing: 4px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Path {
+                                            width: 13px;
+                                            height: 13px;
+                                            viewbox-width: 24;
+                                            viewbox-height: 24;
+                                            commands: (root.is-muted || root.volume <= 0.01)
+                                                ? "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16 9 L 21 15 M 21 9 L 16 15"
+                                                : "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16.5 8.5 A 5 5 0 0 1 16.5 15.5 M 19 6 A 8.5 8.5 0 0 1 19 18";
+                                            stroke: root.is-muted ? #f87171 : Theme.text-primary;
+                                            stroke-width: 2px;
+                                            fill: transparent;
+                                        }
+                                    }
+                                    Text {
+                                        text: root.is-muted ? "Off" : Math.round(root.volume * 100) + "%";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
 
@@ -804,7 +843,7 @@ component VideoDetailsPane inherits VerticalLayout {
         // Local Offline Subscribe Toggle Button
         Rectangle {
             height: 34px;
-            width: root.is-subscribed ? 114px : 108px;
+            width: root.is-subscribed ? 120px : 112px;
             border-radius: 17px;
             background: root.is-subscribed ? #ffffff18 : (sub-p-ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent);
             border-width: 1px;
@@ -819,13 +858,35 @@ component VideoDetailsPane inherits VerticalLayout {
                 clicked => { root.toggle-subscribe(); }
             }
 
-            Text {
-                text: root.is-subscribed ? "✓ Subscribed" : "+ Subscribe";
-                color: #ffffff;
-                font-size: 12px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 6px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 13px;
+                        height: 13px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: root.is-subscribed
+                            ? "M 5 12 L 10 17 L 19 7"
+                            : "M 12 5 L 12 19 M 5 12 L 19 12";
+                        stroke: #ffffff;
+                        stroke-width: 2.3px;
+                        fill: transparent;
+                    }
+                }
+
+                Text {
+                    text: root.is-subscribed ? "Subscribed" : "Subscribe";
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -971,13 +1032,31 @@ component VideoDetailsPane inherits VerticalLayout {
                 clicked => { root.add-to-playlist(); }
             }
 
-            Text {
-                text: "+ Playlist";
-                color: Theme.text-primary;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 13px;
+                        height: 13px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 6 3 L 18 3 L 18 21 L 12 16.5 L 6 21 Z";
+                        stroke: Theme.text-primary;
+                        stroke-width: 2px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: "Playlist";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -1020,13 +1099,31 @@ component VideoDetailsPane inherits VerticalLayout {
                 }
             }
 
-            Text {
-                text: "↓ Download";
-                color: Theme.text-primary;
-                font-size: 12px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 12 4 L 12 15 M 7.5 10.5 L 12 15.2 L 16.5 10.5 M 4 18 L 4 20 L 20 20 L 20 18";
+                        stroke: Theme.text-primary;
+                        stroke-width: 2px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: "Download";
+                    color: Theme.text-primary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -1645,22 +1742,28 @@ component WatchSidebar inherits VerticalLayout {
 
                             Rectangle {
                                 width: 26px;
-                                height: 20px;
-                                border-radius: 5px;
+                                height: 22px;
+                                border-radius: 6px;
                                 background: relq-ta.has-hover ? Theme.accent-soft : #ffffff14;
+                                border-width: 1px;
+                                border-color: relq-ta.has-hover ? Theme.accent : #ffffff12;
                                 relq-ta := TouchArea {
                                     width: 100%;
                                     height: 100%;
                                     mouse-cursor: pointer;
                                     clicked => { root.add-to-queue(rel.id); }
                                 }
-                                Text {
-                                    text: "+Q";
-                                    color: relq-ta.has-hover ? Theme.accent : Theme.text-primary;
-                                    font-size: 9px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                Path {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M 3 6 L 14 6 M 3 11 L 14 11 M 3 16 L 10 16 M 17 13 L 17 21 M 13 17 L 21 17";
+                                    stroke: relq-ta.has-hover ? Theme.accent : Theme.text-primary;
+                                    stroke-width: 2px;
+                                    fill: transparent;
                                 }
                             }
                         }
@@ -1764,7 +1867,7 @@ export component VideoPlayerView inherits VerticalLayout {
 
         Rectangle {
             height: 36px;
-            width: 102px;
+            width: 96px;
             border-radius: 10px;
             background: back-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
             border-width: 1px;
@@ -1777,13 +1880,31 @@ export component VideoPlayerView inherits VerticalLayout {
                 clicked => { root.close-player(); }
             }
 
-            Text {
-                text: "← Back";
-                color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
+                        stroke: Theme.text-primary;
+                        stroke-width: 2.2px;
+                        fill: transparent;
+                    }
+                }
+                Text {
+                    text: "Back";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
         }
 
@@ -1793,7 +1914,7 @@ export component VideoPlayerView inherits VerticalLayout {
 
             Rectangle {
                 height: 36px;
-                width: 112px;
+                width: 118px;
                 border-radius: 10px;
                 background: root.audio-only ? Theme.accent-soft : (ao-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
                 border-width: 1px;
@@ -1806,13 +1927,31 @@ export component VideoPlayerView inherits VerticalLayout {
                     clicked => { root.toggle-audio-only(); }
                 }
 
-                Text {
-                    text: root.audio-only ? "Audio: On" : "Audio Only";
-                    color: Theme.text-primary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 4 14 L 4 12 A 8 8 0 0 1 20 12 L 20 14 M 4 14 L 7 14 L 7 20 L 4 20 Z M 17 14 L 20 14 L 20 20 L 17 20 Z";
+                            stroke: root.audio-only ? Theme.accent : Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+                    }
+                    Text {
+                        text: root.audio-only ? "Audio On" : "Audio Only";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
             }
 
