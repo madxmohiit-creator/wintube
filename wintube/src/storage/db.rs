@@ -430,4 +430,47 @@ impl Database {
         g.resume_positions.clear();
         self.persist_locked(&g)
     }
+
+    // ---- Backup & Restore (JSON Export / Import) ----
+    pub fn default_backup_path() -> PathBuf {
+        dirs::document_dir()
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("WinTube")
+            .join("WinTube_Backup.json")
+    }
+
+    pub fn export_backup_to(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let g = self.state.lock();
+        let serialized = serde_json::to_string_pretty(&*g)?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serialized)?;
+        let _ = fs::rename(&tmp, path).or_else(|_| fs::copy(&tmp, path).map(|_| ()));
+        let _ = fs::remove_file(&tmp);
+        Ok(())
+    }
+
+    pub fn import_backup_from(&self, path: &std::path::Path) -> Result<(usize, usize)> {
+        let raw = fs::read_to_string(path)?;
+        let incoming: StoreData = serde_json::from_str(&raw)?;
+        let mut g = self.state.lock();
+        g.playlists = incoming.playlists;
+        g.subscriptions = incoming.subscriptions;
+        g.watch_history = incoming.watch_history;
+        g.search_history = incoming.search_history;
+        g.resume_positions = incoming.resume_positions;
+        if !incoming.settings.is_empty() {
+            g.settings = incoming.settings;
+        }
+        if !incoming.downloads.is_empty() && g.downloads.is_empty() {
+            g.downloads = incoming.downloads;
+        }
+        let pl_count = g.playlists.len();
+        let sub_count = g.subscriptions.len();
+        self.persist_locked(&g)?;
+        Ok((pl_count, sub_count))
+    }
 }

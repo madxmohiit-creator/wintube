@@ -14,8 +14,11 @@ export component PipWindow inherits Window {
     in property <string> video-title: "";
     in property <bool> is-playing: true;
     in property <string> size-label: "M";
+    in property <float> progress: 0.0;
 
     callback toggle-play();
+    callback prev-track();
+    callback next-track();
     callback restore-main();
     callback close-pip();
     callback cycle-size();
@@ -32,7 +35,9 @@ export component PipWindow inherits Window {
     property <bool> controls-hovered: hover-area.has-hover
         || size-ta.has-hover
         || close-ta.has-hover
+        || prev-ta.has-hover
         || play-ta.has-hover
+        || next-ta.has-hover
         || expand-ta.has-hover
         || root.is-dragging
         || !root.is-playing;
@@ -210,11 +215,42 @@ export component PipWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
                     alignment: center;
 
+                    // Previous / Restart Track
                     Rectangle {
-                        width: 92px;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: prev-ta.has-hover ? #ffffff3e : #00000099;
+                        border-width: 1px;
+                        border-color: #ffffff26;
+                        animate background { duration: 120ms; }
+
+                        prev-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.prev-track(); }
+                        }
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 6 5 L 6 19 M 18 6 L 9 12 L 18 18 Z";
+                            stroke: #ffffff;
+                            stroke-width: 2px;
+                            fill: #ffffff;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 86px;
                         height: 34px;
                         border-radius: 9px;
                         background: play-ta.has-hover ? Theme.accent.brighter(0.14) : Theme.accent;
@@ -256,8 +292,39 @@ export component PipWindow inherits Window {
                         }
                     }
 
+                    // Next Track in Queue / Up Next
                     Rectangle {
-                        width: 102px;
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: next-ta.has-hover ? #ffffff3e : #00000099;
+                        border-width: 1px;
+                        border-color: #ffffff26;
+                        animate background { duration: 120ms; }
+
+                        next-ta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.next-track(); }
+                        }
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 18 5 L 18 19 M 6 6 L 15 12 L 6 18 Z";
+                            stroke: #ffffff;
+                            stroke-width: 2px;
+                            fill: #ffffff;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 92px;
                         height: 34px;
                         border-radius: 9px;
                         background: expand-ta.has-hover ? #ffffff42 : #ffffff26;
@@ -300,6 +367,23 @@ export component PipWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // Sleek always-visible bottom playback progress bar
+        Rectangle {
+            x: 0px;
+            y: parent.height - 3px;
+            width: parent.width;
+            height: 3px;
+            background: #ffffff22;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
+                height: 100%;
+                background: Theme.accent;
             }
         }
     }

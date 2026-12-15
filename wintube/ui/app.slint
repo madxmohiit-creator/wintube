@@ -38,7 +38,9 @@ export {
 }
 
 export component AppWindow inherits Window {
-    title: "WinTube";
+    title: (root.player-open && root.current-video.title != "")
+        ? (root.current-video.title + " — WinTube")
+        : "WinTube";
     preferred-width: 1400px;
     preferred-height: 880px;
     min-width: 900px;
@@ -58,6 +60,21 @@ export component AppWindow inherits Window {
     // Settings toggles (explicit user defaults)
     in-out property <bool> ambient-mode: true;
     in-out property <bool> sponsorblock-enabled: true;
+    in-out property <bool> sb-sponsor: true;
+    in-out property <bool> sb-intro: true;
+    in-out property <bool> sb-outro: true;
+    in-out property <bool> sb-selfpromo: true;
+    in-out property <bool> sb-interaction: true;
+    in-out property <bool> dearrow-enabled: false;
+    in-out property <int> eq-preset: 0;
+    in-out property <string> eq-preset-label: "Flat";
+    in-out property <bool> loudness-norm: false;
+    in-out property <bool> loop-enabled: false;
+    in-out property <string> ab-loop-label: "A-B";
+    in-out property <float> ab-start-ratio: -1.0;
+    in-out property <float> ab-end-ratio: -1.0;
+    in-out property <string> sleep-timer-label: "";
+    in-out property <string> download-dir: "";
     in-out property <bool> resume-playback: true;
     in-out property <bool> autoplay-up-next: true;
     in-out property <bool> captions-enabled: false;
@@ -157,6 +174,16 @@ export component AppWindow inherits Window {
     callback toggle-dislike();
     callback toggle-ambient-mode();
     callback toggle-sponsorblock();
+    callback toggle-sb-category(int);
+    callback toggle-dearrow();
+    callback set-eq-preset(int);
+    callback cycle-eq-preset();
+    callback toggle-loudness-norm();
+    callback toggle-loop();
+    callback cycle-ab-loop();
+    callback cycle-sleep-timer();
+    callback set-sleep-timer(int);
+    callback paste-youtube-link();
     callback toggle-resume-playback();
     callback toggle-autoplay-up-next();
     callback toggle-minimize-to-tray();
@@ -172,6 +199,12 @@ export component AppWindow inherits Window {
     callback pause-resume-download(string);
     callback retry-download(string, string, string);
     callback cancel-download(string);
+    callback open-download-in-folder(string);
+    callback open-downloads-folder();
+    callback set-download-dir(string);
+    callback pick-download-preset(int);
+    callback export-library-backup();
+    callback import-library-backup();
     callback create-playlist(string);
     callback add-to-playlist(string);
     callback open-playlist(string);
@@ -286,6 +319,10 @@ export component AppWindow inherits Window {
             height: 100%;
 
             key-pressed(event) => {
+                if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
+                    root.paste-youtube-link();
+                    return accept;
+                }
                 if (event.text == " " || event.text == "k") && root.player-open {
                     root.toggle-play-pause();
                     return accept;
@@ -395,6 +432,12 @@ export component AppWindow inherits Window {
                         queue-items: root.queue-items;
                         up-next-countdown: root.up-next-countdown;
                         up-next-title: root.up-next-title;
+                        loop-enabled: root.loop-enabled;
+                        ab-loop-label: root.ab-loop-label;
+                        ab-start-ratio: root.ab-start-ratio;
+                        ab-end-ratio: root.ab-end-ratio;
+                        sleep-timer-label: root.sleep-timer-label;
+                        eq-preset-label: root.eq-preset-label;
                         available-width: main-scroll.width;
                         like-count-text: root.like-count-text;
                         dislike-count-text: root.dislike-count-text;
@@ -409,6 +452,10 @@ export component AppWindow inherits Window {
                         toggle-mute => { root.toggle-mute(); }
                         set-volume(v) => { root.set-volume(v); }
                         cycle-speed => { root.cycle-speed(); }
+                        toggle-loop => { root.toggle-loop(); }
+                        cycle-ab-loop => { root.cycle-ab-loop(); }
+                        cycle-sleep-timer => { root.cycle-sleep-timer(); }
+                        cycle-eq-preset => { root.cycle-eq-preset(); }
                         toggle-captions => { root.toggle-captions(); }
                         toggle-audio-only => { root.toggle-audio-only(); }
                         toggle-fullscreen => { root.toggle-fullscreen(); }
@@ -518,7 +565,7 @@ export component AppWindow inherits Window {
                                 alignment: end;
 
                                 LineEdit {
-                                    width: 236px;
+                                    width: 214px;
                                     height: 34px;
                                     placeholder-text: "Search YouTube...";
                                     text <=> root.search-query;
@@ -527,6 +574,36 @@ export component AppWindow inherits Window {
                                             root.active-tab = 1;
                                             root.search-requested(q);
                                         }
+                                    }
+                                }
+
+                                // Paste YouTube Link from Clipboard (or press Ctrl+V)
+                                Rectangle {
+                                    width: 36px;
+                                    height: 34px;
+                                    border-radius: 10px;
+                                    background: paste-ta.has-hover ? Theme.accent-soft : Theme.surface-glass;
+                                    border-width: 1px;
+                                    border-color: paste-ta.has-hover ? Theme.accent : Theme.border-hairline;
+
+                                    paste-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.paste-youtube-link(); }
+                                    }
+
+                                    Path {
+                                        width: 16px;
+                                        height: 16px;
+                                        x: 10px;
+                                        y: 9px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M 9 5 L 7 5 A 2 2 0 0 0 5 7 L 5 19 A 2 2 0 0 0 7 21 L 17 21 A 2 2 0 0 0 19 19 L 19 7 A 2 2 0 0 0 17 5 L 15 5 M 9 3 L 15 3 L 15 7 L 9 7 Z";
+                                        stroke: paste-ta.has-hover ? Theme.accent : Theme.text-secondary;
+                                        stroke-width: 2px;
+                                        fill: transparent;
                                     }
                                 }
 
@@ -596,6 +673,29 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 accepted(q) => {
                                     root.search-requested(q);
+                                }
+                            }
+
+                            Rectangle {
+                                width: 108px;
+                                height: 42px;
+                                border-radius: Theme.radius-sm;
+                                background: spaste-ta.has-hover ? Theme.accent-soft : Theme.surface-glass;
+                                border-width: 1px;
+                                border-color: spaste-ta.has-hover ? Theme.accent : Theme.border-strong;
+                                spaste-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.paste-youtube-link(); }
+                                }
+                                Text {
+                                    text: "Paste Link";
+                                    color: spaste-ta.has-hover ? Theme.accent : Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
                                 }
                             }
 
@@ -909,15 +1009,27 @@ export component AppWindow inherits Window {
 
                     if !root.player-open && !root.channel-open && root.active-tab == 3: DownloadManagerView {
                         downloads: root.downloads;
+                        download-dir: root.download-dir;
                         pause-resume(id) => { root.pause-resume-download(id); }
                         retry-download(id, vid, quality) => { root.retry-download(id, vid, quality); }
                         cancel-download(id) => { root.cancel-download(id); }
                         play-offline(vid) => { root.play-video(vid); }
+                        open-in-folder(path) => { root.open-download-in-folder(path); }
+                        open-downloads-folder => { root.open-downloads-folder(); }
                     }
 
                     if !root.player-open && !root.channel-open && root.active-tab == 4: SettingsView {
                         ambient-mode: root.ambient-mode;
                         sponsorblock-enabled: root.sponsorblock-enabled;
+                        sb-sponsor: root.sb-sponsor;
+                        sb-intro: root.sb-intro;
+                        sb-outro: root.sb-outro;
+                        sb-selfpromo: root.sb-selfpromo;
+                        sb-interaction: root.sb-interaction;
+                        dearrow-enabled: root.dearrow-enabled;
+                        eq-preset: root.eq-preset;
+                        loudness-norm: root.loudness-norm;
+                        sleep-timer-label: root.sleep-timer-label;
                         resume-playback: root.resume-playback;
                         autoplay-up-next: root.autoplay-up-next;
                         captions-enabled: root.captions-enabled;
@@ -929,6 +1041,7 @@ export component AppWindow inherits Window {
                         status-message: root.settings-status;
                         dock-width: root.dock-width;
                         dock-height: root.dock-height;
+                        download-dir <=> root.download-dir;
 
                         select-preset(idx) => {
                             Theme.preset-index = idx;
@@ -940,6 +1053,11 @@ export component AppWindow inherits Window {
                         }
                         toggle-ambient-mode => { root.toggle-ambient-mode(); }
                         toggle-sponsorblock => { root.toggle-sponsorblock(); }
+                        toggle-sb-category(idx) => { root.toggle-sb-category(idx); }
+                        toggle-dearrow => { root.toggle-dearrow(); }
+                        set-eq-preset(idx) => { root.set-eq-preset(idx); }
+                        toggle-loudness-norm => { root.toggle-loudness-norm(); }
+                        set-sleep-timer(mins) => { root.set-sleep-timer(mins); }
                         toggle-resume-playback => { root.toggle-resume-playback(); }
                         toggle-autoplay-up-next => { root.toggle-autoplay-up-next(); }
                         toggle-captions => { root.toggle-captions(); }
@@ -951,6 +1069,11 @@ export component AppWindow inherits Window {
                             root.dock-height = h;
                             root.dock-size-changed(w, h);
                         }
+                        set-download-dir(p) => { root.set-download-dir(p); }
+                        pick-download-preset(idx) => { root.pick-download-preset(idx); }
+                        open-downloads-folder => { root.open-downloads-folder(); }
+                        export-library-backup => { root.export-library-backup(); }
+                        import-library-backup => { root.import-library-backup(); }
                         clear-all-history => { root.clear-all-history(); }
                         reset-algorithm-cache => { root.reset-algorithm-cache(); }
                         clear-media-cache => { root.clear-media-cache(); }
@@ -1011,11 +1134,19 @@ export component AppWindow inherits Window {
                 chapters: root.video-chapters;
                 up-next-countdown: root.up-next-countdown;
                 up-next-title: root.up-next-title;
+                loop-enabled: root.loop-enabled;
+                ab-loop-label: root.ab-loop-label;
+                ab-start-ratio: root.ab-start-ratio;
+                ab-end-ratio: root.ab-end-ratio;
+                eq-preset-label: root.eq-preset-label;
 
                 toggle-play => { root.toggle-play-pause(); }
                 toggle-mute => { root.toggle-mute(); }
                 set-volume(v) => { root.set-volume(v); }
                 cycle-speed => { root.cycle-speed(); }
+                toggle-loop => { root.toggle-loop(); }
+                cycle-ab-loop => { root.cycle-ab-loop(); }
+                cycle-eq-preset => { root.cycle-eq-preset(); }
                 toggle-captions => { root.toggle-captions(); }
                 toggle-theater => { root.theater-mode = !root.theater-mode; }
                 toggle-fullscreen => { root.toggle-fullscreen(); }

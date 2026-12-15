@@ -1,3 +1,4 @@
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 
 component ToggleSwitch inherits Rectangle {
@@ -418,6 +419,15 @@ component DockSizeSlider inherits VerticalLayout {
 export component SettingsView inherits VerticalLayout {
     in property <bool> ambient-mode: true;
     in property <bool> sponsorblock-enabled: true;
+    in property <bool> sb-sponsor: true;
+    in property <bool> sb-intro: true;
+    in property <bool> sb-outro: true;
+    in property <bool> sb-selfpromo: true;
+    in property <bool> sb-interaction: true;
+    in property <bool> dearrow-enabled: false;
+    in property <int> eq-preset: 0;
+    in property <bool> loudness-norm: false;
+    in property <string> sleep-timer-label: "";
     in property <bool> resume-playback: true;
     in property <bool> autoplay-up-next: true;
     in property <bool> captions-enabled: false;
@@ -429,6 +439,7 @@ export component SettingsView inherits VerticalLayout {
     in property <string> status-message: "";
     in property <int> dock-width: 632;
     in property <int> dock-height: 58;
+    in-out property <string> download-dir: "";
 
     property <int> active-section: 0; // 0: Playback, 1: Appearance, 2: Floating Dock, 3: System & Tray, 4: Privacy & Data
 
@@ -436,6 +447,11 @@ export component SettingsView inherits VerticalLayout {
     callback set-vibrancy(string);
     callback toggle-ambient-mode();
     callback toggle-sponsorblock();
+    callback toggle-sb-category(int);
+    callback toggle-dearrow();
+    callback set-eq-preset(int);
+    callback toggle-loudness-norm();
+    callback set-sleep-timer(int);
     callback toggle-resume-playback();
     callback toggle-autoplay-up-next();
     callback toggle-captions();
@@ -443,6 +459,11 @@ export component SettingsView inherits VerticalLayout {
     callback toggle-minimize-to-tray();
     callback toggle-history-enabled();
     callback dock-size-changed(int, int);
+    callback set-download-dir(string);
+    callback pick-download-preset(int);
+    callback open-downloads-folder();
+    callback export-library-backup();
+    callback import-library-backup();
     callback clear-all-history();
     callback reset-algorithm-cache();
     callback clear-media-cache();
@@ -622,6 +643,207 @@ export component SettingsView inherits VerticalLayout {
                     badge: root.sponsorblock-enabled ? "Active" : "Off";
                     checked: root.sponsorblock-enabled;
                     toggled => { root.toggle-sponsorblock(); }
+                }
+
+                // SponsorBlock Per-Category Granular Filters
+                if root.sponsorblock-enabled: Rectangle {
+                    height: sb-cat-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    sb-cat-col := VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "SponsorBlock Categories to Skip";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            for cat[c-idx] in [
+                                { name: "Sponsor", on: root.sb-sponsor },
+                                { name: "Intro", on: root.sb-intro },
+                                { name: "Outro", on: root.sb-outro },
+                                { name: "Self-Promo", on: root.sb-selfpromo },
+                                { name: "Interaction", on: root.sb-interaction },
+                            ]: Rectangle {
+                                height: 32px;
+                                horizontal-stretch: 1;
+                                border-radius: 8px;
+                                background: cat.on ? Theme.accent-soft : #ffffff0e;
+                                border-width: 1px;
+                                border-color: cat.on ? Theme.accent : Theme.border-hairline;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-sb-category(c-idx); }
+                                }
+
+                                Text {
+                                    text: cat.name;
+                                    color: cat.on ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: cat.on ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingToggleRow {
+                    title: "DeArrow Clean Titles";
+                    description: "Replaces sensational or clickbait YouTube video titles with clear, crowdsourced titles from the DeArrow community database.";
+                    badge: root.dearrow-enabled ? "On" : "Off";
+                    checked: root.dearrow-enabled;
+                    toggled => { root.toggle-dearrow(); }
+                }
+
+                // Pure-Rust 5-Band Real-Time Audio Equalizer
+                Rectangle {
+                    height: eq-card-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    eq-card-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Audio Equalizer (Live 5-Band DSP)";
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Pure-Rust real-time biquad EQ applied directly to WASAPI output — switches instantly without interrupting playback.";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            for eq-name[e-idx] in ["Flat", "Bass Boost", "Vocal", "Cinema", "Night"]: Rectangle {
+                                height: 34px;
+                                horizontal-stretch: 1;
+                                border-radius: 8px;
+                                background: root.eq-preset == e-idx ? Theme.accent : #ffffff12;
+                                border-width: 1px;
+                                border-color: root.eq-preset == e-idx ? Theme.accent : Theme.border-hairline;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-eq-preset(e-idx); }
+                                }
+
+                                Text {
+                                    text: eq-name;
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: root.eq-preset == e-idx ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingToggleRow {
+                    title: "Adaptive Loudness Normalization";
+                    description: "Automatically evens out volume differences between quiet podcasts and loud music videos with built-in soft-clipping protection.";
+                    badge: root.loudness-norm ? "On" : "Off";
+                    checked: root.loudness-norm;
+                    toggled => { root.toggle-loudness-norm(); }
+                }
+
+                // Sleep Timer Quick Picker
+                Rectangle {
+                    height: sleep-card-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    sleep-card-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Sleep Timer";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: root.sleep-timer-label != ""
+                                        ? "Active countdown: " + root.sleep-timer-label
+                                        : "Automatically pauses playback after a chosen duration or at the end of the current video.";
+                                    color: root.sleep-timer-label != "" ? Theme.accent : Theme.text-secondary;
+                                    font-size: 12px;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            for opt in [
+                                { lbl: "Off", mins: 0 },
+                                { lbl: "15 min", mins: 15 },
+                                { lbl: "30 min", mins: 30 },
+                                { lbl: "60 min", mins: 60 },
+                                { lbl: "End of Video", mins: -1 },
+                            ]: Rectangle {
+                                height: 32px;
+                                horizontal-stretch: 1;
+                                border-radius: 8px;
+                                background: #ffffff12;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-sleep-timer(opt.mins); }
+                                }
+
+                                Text {
+                                    text: opt.lbl;
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SettingToggleRow {
@@ -977,6 +1199,126 @@ export component SettingsView inherits VerticalLayout {
                     toggled => { root.toggle-minimize-to-tray(); }
                 }
 
+                // Custom Offline Download Folder Picker
+                Rectangle {
+                    height: dl-dir-col.preferred-height;
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-glass;
+                    border-width: 1px;
+                    border-color: Theme.border-hairline;
+
+                    dl-dir-col := VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Offline Download Folder";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: "Choose where WinTube saves downloaded MP4 videos and M4A audio files.";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                height: 34px;
+                                text <=> root.download-dir;
+                                placeholder-text: "C:\\Users\\...\\Videos\\WinTube";
+                                accepted(p) => { root.set-download-dir(p); }
+                            }
+
+                            Rectangle {
+                                width: 74px;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: Theme.accent;
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-download-dir(root.download-dir); }
+                                }
+                                Text {
+                                    text: "Save";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 84px;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: #ffffff14;
+                                border-width: 1px;
+                                border-color: Theme.border-strong;
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-downloads-folder(); }
+                                }
+                                Text {
+                                    text: "Open";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "Quick presets:";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+
+                            for preset[p-idx] in ["Videos\\WinTube", "Downloads\\WinTube", "Music\\WinTube"]: Rectangle {
+                                height: 28px;
+                                width: 132px;
+                                border-radius: 7px;
+                                background: #ffffff10;
+                                border-width: 1px;
+                                border-color: Theme.border-hairline;
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-download-preset(p-idx); }
+                                }
+
+                                Text {
+                                    text: preset;
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     height: media-keys-col.preferred-height;
                     border-radius: Theme.radius-md;
@@ -1003,7 +1345,7 @@ export component SettingsView inherits VerticalLayout {
                         }
 
                         Text {
-                            text: "In-app shortcuts: Space/K (Play/Pause) · J/L (-10s/+10s) · M (Mute) · C (Captions) · T (Theater) · F (Fullscreen) · P (PiP) · Scroll wheel on video (Volume)";
+                            text: "In-app shortcuts: Ctrl+V (Open YouTube Link from Clipboard) · Space/K (Play/Pause) · J/L (-10s/+10s) · M (Mute) · C (Captions) · T (Theater) · F (Fullscreen) · P (PiP)";
                             color: Theme.text-muted;
                             font-size: 11px;
                             wrap: word-wrap;
@@ -1190,6 +1532,89 @@ export component SettingsView inherits VerticalLayout {
                                     font-weight: 600;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border-hairline;
+                        }
+
+                        // Export / Restore Library Backup (JSON)
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 16px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: "Backup & Restore Library (JSON)";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Saves or restores all playlists, local subscriptions, watch history, resume timestamps, and settings to Documents\\WinTube\\WinTube_Backup.json.";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                Rectangle {
+                                    width: 102px;
+                                    height: 36px;
+                                    border-radius: Theme.radius-sm;
+                                    background: exp-ta.has-hover ? Theme.accent : Theme.accent-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+
+                                    exp-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.export-library-backup(); }
+                                    }
+
+                                    Text {
+                                        text: "Export JSON";
+                                        color: #ffffff;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 102px;
+                                    height: 36px;
+                                    border-radius: Theme.radius-sm;
+                                    background: imp-ta.has-hover ? #ffffff24 : #ffffff10;
+                                    border-width: 1px;
+                                    border-color: Theme.border-strong;
+
+                                    imp-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.import-library-backup(); }
+                                    }
+
+                                    Text {
+                                        text: "Restore JSON";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }

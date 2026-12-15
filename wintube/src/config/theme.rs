@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,18 @@ fn default_volume() -> f32 {
     1.0
 }
 
+fn default_eq_preset() -> i32 {
+    0
+}
+
+pub fn default_download_dir() -> String {
+    let mut dir = dirs::video_dir()
+        .or_else(dirs::download_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    dir.push("WinTube");
+    dir.to_string_lossy().to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeSettings {
     pub preset_index: i32,
@@ -39,6 +53,18 @@ pub struct ThemeSettings {
     pub dock_height: i32,
     #[serde(default = "default_true")]
     pub sponsorblock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub sb_sponsor: bool,
+    #[serde(default = "default_true")]
+    pub sb_intro: bool,
+    #[serde(default = "default_true")]
+    pub sb_outro: bool,
+    #[serde(default = "default_true")]
+    pub sb_selfpromo: bool,
+    #[serde(default = "default_true")]
+    pub sb_interaction: bool,
+    #[serde(default = "default_false")]
+    pub dearrow_enabled: bool,
     #[serde(default = "default_true")]
     pub resume_playback: bool,
     #[serde(default = "default_false")]
@@ -53,6 +79,12 @@ pub struct ThemeSettings {
     pub caption_font_size: i32,
     #[serde(default = "default_volume")]
     pub volume: f32,
+    #[serde(default = "default_eq_preset")]
+    pub eq_preset: i32,
+    #[serde(default = "default_false")]
+    pub loudness_norm: bool,
+    #[serde(default = "default_download_dir")]
+    pub download_dir: String,
 }
 
 impl Default for ThemeSettings {
@@ -64,6 +96,12 @@ impl Default for ThemeSettings {
             dock_width: default_dock_width(),
             dock_height: default_dock_height(),
             sponsorblock_enabled: true,
+            sb_sponsor: true,
+            sb_intro: true,
+            sb_outro: true,
+            sb_selfpromo: true,
+            sb_interaction: true,
+            dearrow_enabled: false,
             resume_playback: true,
             minimize_to_tray: false,
             history_enabled: true,
@@ -71,6 +109,9 @@ impl Default for ThemeSettings {
             captions_enabled: false,
             caption_font_size: default_caption_font_size(),
             volume: default_volume(),
+            eq_preset: default_eq_preset(),
+            loudness_norm: false,
+            download_dir: default_download_dir(),
         }
     }
 }
@@ -78,7 +119,10 @@ impl Default for ThemeSettings {
 impl ThemeSettings {
     pub fn load(db: &Database) -> Result<Self> {
         if let Some(raw) = db.get_setting("theme_settings")? {
-            if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
+            if let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) {
+                if parsed.download_dir.trim().is_empty() {
+                    parsed.download_dir = default_download_dir();
+                }
                 return Ok(parsed);
             }
         }
@@ -88,5 +132,26 @@ impl ThemeSettings {
     pub fn save(&self, db: &Database) -> Result<()> {
         let json = serde_json::to_string(self)?;
         db.set_setting("theme_settings", &json)
+    }
+
+    #[allow(dead_code)]
+    pub fn active_sponsorblock_categories(&self) -> Vec<&'static str> {
+        let mut cats = Vec::new();
+        if self.sb_sponsor {
+            cats.push("sponsor");
+        }
+        if self.sb_intro {
+            cats.push("intro");
+        }
+        if self.sb_outro {
+            cats.push("outro");
+        }
+        if self.sb_selfpromo {
+            cats.push("selfpromo");
+        }
+        if self.sb_interaction {
+            cats.push("interaction");
+        }
+        cats
     }
 }

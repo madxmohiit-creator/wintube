@@ -8,11 +8,11 @@ mod storage;
 mod tray;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -22,8 +22,8 @@ use slint::{
 };
 use tokio::runtime::Runtime;
 
-use crate::config::theme::ThemeSettings;
-use crate::downloads::manager::DownloadManager;
+use crate::config::theme::{default_download_dir, ThemeSettings};
+use crate::downloads::manager::{open_in_explorer, DownloadManager};
 use crate::innertube::client::{DecodedImage, InnerTubeClient};
 use crate::innertube::models::{
     CaptionCue, ChannelProfile, PlayerManifest, SponsorSegment, VideoChapter, VideoComment,
@@ -39,6 +39,15 @@ use crate::tray::TrayEvent;
 slint::include_modules!();
 
 const SPEED_STEPS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+const EQ_SHORT_LABELS: [&str; 5] = ["Flat", "Bass", "Vocal", "Cinema", "Night"];
+const EQ_FULL_NAMES: [&str; 5] = ["Flat", "Bass Boost", "Vocal / Podcast", "Cinema", "Night Mode"];
+
+#[derive(Debug, Clone, Copy)]
+enum SleepTimerMode {
+    Off,
+    Until(Instant),
+    EndOfVideo,
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -49,6 +58,7 @@ struct AppState {
     downloads: Arc<DownloadManager>,
     video_cache: Arc<Mutex<HashMap<String, VideoMetadata>>>,
     manifest_cache: Arc<Mutex<HashMap<String, PlayerManifest>>>,
+    manifest_timestamps: Arc<Mutex<HashMap<String, Instant>>>,
     vote_totals: Arc<Mutex<(u64, u64)>>,
     active_video_id: Arc<Mutex<String>>,
     active_video_url: Arc<Mutex<Option<String>>>,
@@ -61,6 +71,13 @@ struct AppState {
     active_related: Arc<Mutex<Vec<VideoMetadata>>>,
     play_queue: Arc<Mutex<Vec<VideoMetadata>>>,
     sponsorblock_enabled: Arc<AtomicBool>,
+    sb_cats: Arc<Mutex<[bool; 5]>>,
+    dearrow_enabled: Arc<AtomicBool>,
+    eq_preset: Arc<AtomicU8>,
+    loudness_norm: Arc<AtomicBool>,
+    loop_enabled: Arc<AtomicBool>,
+    ab_loop: Arc<Mutex<(Option<f64>, Option<f64>)>>,
+    sleep_mode: Arc<Mutex<SleepTimerMode>>,
     resume_playback: Arc<AtomicBool>,
     autoplay_up_next: Arc<AtomicBool>,
     captions_enabled: Arc<AtomicBool>,
@@ -94,6 +111,17 @@ fn main() -> Result<()> {
         .set_vibrancy_mode(SharedString::from(settings.vibrancy_mode.as_str()));
     ui.set_ambient_mode(settings.ambient_mode);
     ui.set_sponsorblock_enabled(settings.sponsorblock_enabled);
+    ui.set_sb_sponsor(settings.sb_sponsor);
+    ui.set_sb_intro(settings.sb_intro);
+    ui.set_sb_outro(settings.sb_outro);
+    ui.set_sb_selfpromo(settings.sb_selfpromo);
+    ui.set_sb_interaction(settings.sb_interaction);
+    ui.set_dearrow_enabled(settings.dearrow_enabled);
+    let initial_eq = settings.eq_preset.clamp(0, 4);
+    ui.set_eq_preset(initial_eq);
+    ui.set_eq_preset_label(SharedString::from(EQ_SHORT_LABELS[initial_eq as usize]));
+    ui.set_loudness_norm(settings.loudness_norm);
+    ui.set_download_dir(SharedString::from(settings.download_dir.as_str()));
     ui.set_resume_playback(settings.resume_playback);
     ui.set_autoplay_up_next(settings.autoplay_up_next);
     ui.set_captions_enabled(settings.captions_enabled);
@@ -120,6 +148,8 @@ fn main() -> Result<()> {
         pip_weak.clone(),
         pip_open.clone(),
         settings.volume.clamp(0.0, 1.0),
+        initial_eq as u8,
+        settings.loudness_norm,
     );
     let downloads = Arc::new(DownloadManager::new(
         rt.clone(),
@@ -139,6 +169,7 @@ fn main() -> Result<()> {
         downloads,
         video_cache: Arc::new(Mutex::new(HashMap::new())),
         manifest_cache: Arc::new(Mutex::new(HashMap::new())),
+        manifest_timestamps: Arc::new(Mutex::new(HashMap::new())),
         vote_totals: Arc::new(Mutex::new((0, 0))),
         active_video_id: Arc::new(Mutex::new(String::new())),
         active_video_url: Arc::new(Mutex::new(None)),
@@ -151,6 +182,19 @@ fn main() -> Result<()> {
         active_related: Arc::new(Mutex::new(Vec::new())),
         play_queue: Arc::new(Mutex::new(Vec::new())),
         sponsorblock_enabled: Arc::new(AtomicBool::new(settings.sponsorblock_enabled)),
+        sb_cats: Arc::new(Mutex::new([
+            settings.sb_sponsor,
+            settings.sb_intro,
+            settings.sb_outro,
+            settings.sb_selfpromo,
+            settings.sb_interaction,
+        ])),
+        dearrow_enabled: Arc::new(AtomicBool::new(settings.dearrow_enabled)),
+        eq_preset: Arc::new(AtomicU8::new(initial_eq as u8)),
+        loudness_norm: Arc::new(AtomicBool::new(settings.loudness_norm)),
+        loop_enabled: Arc::new(AtomicBool::new(false)),
+        ab_loop: Arc::new(Mutex::new((None, None))),
+        sleep_mode: Arc::new(Mutex::new(SleepTimerMode::Off)),
         resume_playback: Arc::new(AtomicBool::new(settings.resume_playback)),
         autoplay_up_next: Arc::new(AtomicBool::new(settings.autoplay_up_next)),
         captions_enabled: Arc::new(AtomicBool::new(settings.captions_enabled)),
@@ -257,6 +301,35 @@ fn spawn_playback_watcher(s: AppState) {
             tick = tick.wrapping_add(1);
 
             let snap = s.engine.snapshot();
+
+            // Sleep timer countdown tick
+            let sleep_snapshot = *s.sleep_mode.lock();
+            if let SleepTimerMode::Until(deadline) = sleep_snapshot {
+                let now = Instant::now();
+                if now >= deadline {
+                    *s.sleep_mode.lock() = SleepTimerMode::Off;
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_sleep_timer_label(SharedString::default());
+                        }
+                    });
+                    if snap.active && !snap.paused {
+                        s.engine.send(PlayerCommand::TogglePause);
+                        show_player_toast(&s, "Sleep timer finished — playback paused".to_string());
+                    }
+                } else if tick % 4 == 0 {
+                    let rem = deadline.saturating_duration_since(now).as_secs();
+                    let lbl = format!("{}:{:02}", rem / 60, rem % 60);
+                    let ui_c = s.ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_sleep_timer_label(SharedString::from(lbl.as_str()));
+                        }
+                    });
+                }
+            }
+
             if !snap.active {
                 if countdown_ticks >= 0 {
                     countdown_ticks = -1;
@@ -401,8 +474,40 @@ fn spawn_playback_watcher(s: AppState) {
                 }
             }
 
-            // 5. Auto-Play Up Next glass countdown at EOF
+            // 4b. A-B Loop enforcement
+            if !snap.paused {
+                let ab = *s.ab_loop.lock();
+                if let (Some(a), Some(b)) = ab {
+                    if b > a + 0.5 && (pos_secs >= b - 0.15 || snap.eof) {
+                        s.engine.send(PlayerCommand::SeekToSecs(a));
+                        continue;
+                    }
+                }
+            }
+
+            // 5. End-of-video actions: Sleep Timer (EndOfVideo) -> Loop Video -> Auto-Play Up Next
             let near_end = snap.eof || (dur_secs > 12.0 && pos_secs >= dur_secs - 0.8 && !snap.paused);
+            if near_end && matches!(*s.sleep_mode.lock(), SleepTimerMode::EndOfVideo) {
+                *s.sleep_mode.lock() = SleepTimerMode::Off;
+                let ui_c = s.ui.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = ui_c.upgrade() {
+                        app.set_sleep_timer_label(SharedString::default());
+                    }
+                });
+                if !snap.paused {
+                    s.engine.send(PlayerCommand::TogglePause);
+                }
+                show_player_toast(&s, "Sleep timer paused at end of video".to_string());
+                continue;
+            }
+
+            if near_end && s.loop_enabled.load(Ordering::Relaxed) {
+                s.skipped_sponsors.lock().clear();
+                s.engine.send(PlayerCommand::SeekToSecs(0.0));
+                continue;
+            }
+
             if near_end
                 && s.autoplay_up_next.load(Ordering::Relaxed)
                 && !s.up_next_canceled.load(Ordering::Relaxed)
@@ -597,6 +702,31 @@ fn bind_navigation_and_search(ui: &AppWindow, state: &AppState) {
         }
     });
 
+    // Quick-open YouTube URL or Video ID from Windows Clipboard (Ctrl+V or Paste Link button)
+    let s = state.clone();
+    ui.on_paste_youtube_link(move || {
+        let Some(clip) = read_clipboard_text() else {
+            show_player_toast(&s, "Clipboard is empty".to_string());
+            return;
+        };
+        let trimmed = clip.trim();
+        if trimmed.is_empty() {
+            show_player_toast(&s, "Clipboard is empty".to_string());
+            return;
+        }
+        if let Some(vid) = extract_youtube_video_id(trimmed) {
+            show_player_toast(&s, format!("Opening video {vid}..."));
+            start_video_playback(s.clone(), vid);
+        } else if let Some(app) = s.ui.upgrade() {
+            let clean_q: String = trimmed.chars().take(120).collect();
+            app.set_player_open(false);
+            app.set_channel_open(false);
+            app.set_active_tab(1);
+            app.set_search_query(SharedString::from(clean_q.as_str()));
+            spawn_search(s.clone(), clean_q, app.get_search_filter());
+        }
+    });
+
     let s = state.clone();
     ui.on_open_channel(move |channel_name| {
         let name = channel_name.to_string();
@@ -786,6 +916,99 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
     });
 
     let s = state.clone();
+    ui.on_toggle_loop(move || {
+        let next = !s.loop_enabled.load(Ordering::Relaxed);
+        s.loop_enabled.store(next, Ordering::Relaxed);
+        if let Some(app) = s.ui.upgrade() {
+            app.set_loop_enabled(next);
+        }
+        show_player_toast(
+            &s,
+            if next {
+                "Repeat video: On".to_string()
+            } else {
+                "Repeat video: Off".to_string()
+            },
+        );
+    });
+
+    let s = state.clone();
+    ui.on_cycle_ab_loop(move || {
+        let snap = s.engine.snapshot();
+        let dur = snap.duration_secs.max(1.0);
+        let cur = (snap.position_ms as f64 / 1000.0).clamp(0.0, dur);
+        let (lbl, sr, er, toast) = {
+            let mut ab = s.ab_loop.lock();
+            match *ab {
+                (None, _) => {
+                    *ab = (Some(cur), None);
+                    let m = (cur as u64) / 60;
+                    let sec = (cur as u64) % 60;
+                    (
+                        "A→B",
+                        (cur / dur) as f32,
+                        -1.0f32,
+                        format!("A–B Loop: Start A set at {m}:{sec:02}"),
+                    )
+                }
+                (Some(a), None) => {
+                    if cur > a + 0.5 {
+                        *ab = (Some(a), Some(cur));
+                        let am = (a as u64) / 60;
+                        let as_ = (a as u64) % 60;
+                        let bm = (cur as u64) / 60;
+                        let bs = (cur as u64) % 60;
+                        (
+                            "A–B",
+                            (a / dur) as f32,
+                            (cur / dur) as f32,
+                            format!("A–B Loop active: {am}:{as_:02} → {bm}:{bs:02}"),
+                        )
+                    } else {
+                        *ab = (None, None);
+                        ("A-B", -1.0f32, -1.0f32, "A–B Loop cleared".to_string())
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    *ab = (None, None);
+                    ("A-B", -1.0f32, -1.0f32, "A–B Loop cleared".to_string())
+                }
+            }
+        };
+        if let Some(app) = s.ui.upgrade() {
+            app.set_ab_loop_label(SharedString::from(lbl));
+            app.set_ab_start_ratio(sr);
+            app.set_ab_end_ratio(er);
+        }
+        show_player_toast(&s, toast);
+    });
+
+    let s = state.clone();
+    ui.on_cycle_eq_preset(move || {
+        let next = ((s.eq_preset.load(Ordering::Relaxed) as i32) + 1) % 5;
+        apply_eq_preset(&s, next);
+    });
+
+    let s = state.clone();
+    ui.on_cycle_sleep_timer(move || {
+        let next_mins = match *s.sleep_mode.lock() {
+            SleepTimerMode::Off => 15,
+            SleepTimerMode::Until(deadline) => {
+                let rem_mins = deadline.saturating_duration_since(Instant::now()).as_secs() / 60;
+                if rem_mins <= 15 {
+                    30
+                } else if rem_mins <= 30 {
+                    60
+                } else {
+                    -1
+                }
+            }
+            SleepTimerMode::EndOfVideo => 0,
+        };
+        apply_sleep_timer(&s, next_mins);
+    });
+
+    let s = state.clone();
     ui.on_toggle_captions(move || {
         if let Some(app) = s.ui.upgrade() {
             let next = !app.get_captions_enabled();
@@ -879,6 +1102,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
         }
         refresh_queue_ui(&s);
         show_player_toast(&s, format!("Queued: {}", meta.title));
+        spawn_prefetch_next(s.clone());
     });
 
     let s = state.clone();
@@ -1004,6 +1228,7 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
             pip_win.set_video_frame(app.get_video_frame());
             pip_win.set_video_title(app.get_current_video().title);
             pip_win.set_is_playing(app.get_is_playing());
+            pip_win.set_progress(app.get_playback_progress());
             app.set_player_open(false);
             app.set_dock_folded(false);
             s.pip_open.store(true, Ordering::Relaxed);
@@ -1013,6 +1238,16 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
 
     let s = state.clone();
     pip.on_toggle_play(move || s.engine.send(PlayerCommand::TogglePause));
+
+    let s = state.clone();
+    pip.on_prev_track(move || {
+        s.engine.send(PlayerCommand::SeekToSecs(0.0));
+    });
+
+    let s = state.clone();
+    pip.on_next_track(move || {
+        play_next_video(s.clone());
+    });
 
     let s = state.clone();
     pip.on_restore_main(move || {
@@ -1085,9 +1320,41 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
         }
     });
 
+    // Corner-Snap on drag release when near screen edges
+    let s = state.clone();
     let drag_end_offset = pip_drag_offset.clone();
     pip.on_drag_end(move || {
         *drag_end_offset.lock() = None;
+        #[cfg(target_os = "windows")]
+        if let Some(pip_win) = s.pip.upgrade() {
+            if let Some((sw, sh)) = primary_screen_size() {
+                let pos = pip_win.window().position();
+                let sz = pip_win.window().size();
+                let w = sz.width as i32;
+                let h = sz.height as i32;
+                let margin = 16;
+                let bottom_margin = 60;
+                let snap_dist = 48;
+
+                let mut nx = pos.x;
+                let mut ny = pos.y;
+                if nx < margin + snap_dist {
+                    nx = margin;
+                } else if nx + w > sw - margin - snap_dist {
+                    nx = (sw - w - margin).max(margin);
+                }
+                if ny < margin + snap_dist {
+                    ny = margin;
+                } else if ny + h > sh - bottom_margin - snap_dist {
+                    ny = (sh - h - bottom_margin).max(margin);
+                }
+                if nx != pos.x || ny != pos.y {
+                    pip_win.window().set_position(PhysicalPosition::new(nx, ny));
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = &s;
     });
 
     // Cycle PiP window size: M (420×236) -> L (560×315) -> S (320×180)
@@ -1119,6 +1386,129 @@ fn cursor_screen_pos() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
     unsafe { GetCursorPos(&mut pt).ok()? };
     Some((pt.x, pt.y))
+}
+
+#[cfg(target_os = "windows")]
+fn primary_screen_size() -> Option<(i32, i32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (w > 320 && h > 240).then_some((w, h))
+}
+
+fn read_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{HGLOBAL, HWND};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, OpenClipboard,
+        };
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            OpenClipboard(HWND::default()).ok()?;
+            let result = (|| -> Option<String> {
+                let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+                let hglobal = HGLOBAL(handle.0);
+                let ptr = GlobalLock(hglobal) as *const u16;
+                if ptr.is_null() {
+                    return None;
+                }
+                let mut len = 0usize;
+                while len < 4096 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(hglobal);
+                Some(text)
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+fn is_valid_yt_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn extract_youtube_video_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if is_valid_yt_id(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    for token in trimmed.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '<' | '>' | '"' | '\'' | '(' | ')'));
+        if let Some(pos) = cleaned.find("v=") {
+            let cand: String = cleaned[pos + 2..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if is_valid_yt_id(&cand) {
+                return Some(cand);
+            }
+        }
+        for marker in ["youtu.be/", "/shorts/", "/embed/", "/live/"] {
+            if let Some(pos) = cleaned.find(marker) {
+                let rest = &cleaned[pos + marker.len()..];
+                let cand: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                if is_valid_yt_id(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn apply_eq_preset(s: &AppState, idx: i32) {
+    let clamped = idx.clamp(0, 4);
+    s.eq_preset.store(clamped as u8, Ordering::Relaxed);
+    s.engine.send(PlayerCommand::SetEqPreset(clamped as u8));
+    if let Some(app) = s.ui.upgrade() {
+        app.set_eq_preset(clamped);
+        app.set_eq_preset_label(SharedString::from(EQ_SHORT_LABELS[clamped as usize]));
+        save_theme_settings(&app, &s.db);
+    }
+    show_player_toast(&s, format!("Audio EQ: {}", EQ_FULL_NAMES[clamped as usize]));
+}
+
+fn apply_sleep_timer(s: &AppState, mins: i32) {
+    let (mode, label, toast) = if mins < 0 {
+        (
+            SleepTimerMode::EndOfVideo,
+            "End of Video".to_string(),
+            "Sleep timer: Pause at end of video".to_string(),
+        )
+    } else if mins == 0 {
+        (
+            SleepTimerMode::Off,
+            String::new(),
+            "Sleep timer: Off".to_string(),
+        )
+    } else {
+        let secs = (mins as u64) * 60;
+        (
+            SleepTimerMode::Until(Instant::now() + Duration::from_secs(secs)),
+            format!("{mins}:00"),
+            format!("Sleep timer set for {mins} min"),
+        )
+    };
+    *s.sleep_mode.lock() = mode;
+    if let Some(app) = s.ui.upgrade() {
+        app.set_sleep_timer_label(SharedString::from(label.as_str()));
+    }
+    show_player_toast(s, toast);
 }
 
 fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
@@ -1157,6 +1547,60 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
 
     let s = state.clone();
     ui.on_cancel_download(move |id| s.downloads.remove(&id.to_string()));
+
+    ui.on_open_download_in_folder(move |path| {
+        open_in_explorer(&path.to_string());
+    });
+
+    let s = state.clone();
+    ui.on_open_downloads_folder(move || {
+        let dir = s
+            .ui
+            .upgrade()
+            .map(|a| a.get_download_dir().to_string())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(default_download_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        open_in_explorer(&dir);
+    });
+
+    let s = state.clone();
+    ui.on_set_download_dir(move |path| {
+        let trimmed = path.trim();
+        let resolved = if trimmed.is_empty() {
+            default_download_dir()
+        } else {
+            trimmed.to_string()
+        };
+        let _ = std::fs::create_dir_all(&resolved);
+        if let Some(app) = s.ui.upgrade() {
+            app.set_download_dir(SharedString::from(resolved.as_str()));
+            save_theme_settings(&app, &s.db);
+            app.set_settings_status(SharedString::from(format!(
+                "Download folder saved: {resolved}"
+            )));
+        }
+    });
+
+    let s = state.clone();
+    ui.on_pick_download_preset(move |idx| {
+        let base = match idx {
+            1 => dirs::download_dir(),
+            2 => dirs::audio_dir(),
+            _ => dirs::video_dir(),
+        }
+        .or_else(dirs::download_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+        let full = base.join("WinTube").to_string_lossy().to_string();
+        let _ = std::fs::create_dir_all(&full);
+        if let Some(app) = s.ui.upgrade() {
+            app.set_download_dir(SharedString::from(full.as_str()));
+            save_theme_settings(&app, &s.db);
+            app.set_settings_status(SharedString::from(format!(
+                "Download folder set to: {full}"
+            )));
+        }
+    });
 
     let s = state.clone();
     ui.on_create_playlist(move |name| {
@@ -1247,6 +1691,65 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
             s.sponsorblock_enabled.store(next, Ordering::Relaxed);
             save_theme_settings(&app, &s.db);
         }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_sb_category(move |idx| {
+        if let Some(app) = s.ui.upgrade() {
+            let i = idx.clamp(0, 4) as usize;
+            let next = {
+                let mut cats = s.sb_cats.lock();
+                cats[i] = !cats[i];
+                cats[i]
+            };
+            match i {
+                0 => app.set_sb_sponsor(next),
+                1 => app.set_sb_intro(next),
+                2 => app.set_sb_outro(next),
+                3 => app.set_sb_selfpromo(next),
+                _ => app.set_sb_interaction(next),
+            }
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_toggle_dearrow(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_dearrow_enabled();
+            app.set_dearrow_enabled(next);
+            s.dearrow_enabled.store(next, Ordering::Relaxed);
+            save_theme_settings(&app, &s.db);
+        }
+    });
+
+    let s = state.clone();
+    ui.on_set_eq_preset(move |idx| {
+        apply_eq_preset(&s, idx);
+    });
+
+    let s = state.clone();
+    ui.on_toggle_loudness_norm(move || {
+        if let Some(app) = s.ui.upgrade() {
+            let next = !app.get_loudness_norm();
+            app.set_loudness_norm(next);
+            s.loudness_norm.store(next, Ordering::Relaxed);
+            s.engine.send(PlayerCommand::SetLoudnessNorm(next));
+            save_theme_settings(&app, &s.db);
+            show_player_toast(
+                &s,
+                if next {
+                    "Loudness Normalization: On".to_string()
+                } else {
+                    "Loudness Normalization: Off".to_string()
+                },
+            );
+        }
+    });
+
+    let s = state.clone();
+    ui.on_set_sleep_timer(move |mins| {
+        apply_sleep_timer(&s, mins);
     });
 
     let s = state.clone();
@@ -1352,13 +1855,121 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
     ui.on_clear_media_cache(move || {
         s.video_cache.lock().clear();
         s.manifest_cache.lock().clear();
+        s.manifest_timestamps.lock().clear();
+        s.client.clear_disk_thumbnail_cache();
         if let Some(app) = s.ui.upgrade() {
             app.set_is_loading(true);
             app.set_settings_status(SharedString::from(
-                "Metadata and stream manifest cache cleared.",
+                "Metadata, stream manifest, and disk thumbnail caches cleared.",
             ));
         }
         spawn_topic_feed(s.clone(), 0);
+    });
+
+    let s = state.clone();
+    ui.on_export_library_backup(move || {
+        let backup_path = Database::default_backup_path();
+        match s.db.export_backup_to(&backup_path) {
+            Ok(()) => {
+                let p_str = backup_path.to_string_lossy().to_string();
+                open_in_explorer(&p_str);
+                if let Some(app) = s.ui.upgrade() {
+                    app.set_settings_status(SharedString::from(format!(
+                        "Backup exported to {p_str}"
+                    )));
+                }
+            }
+            Err(err) => {
+                if let Some(app) = s.ui.upgrade() {
+                    app.set_settings_status(SharedString::from(format!(
+                        "Backup export failed: {err}"
+                    )));
+                }
+            }
+        }
+    });
+
+    let s = state.clone();
+    ui.on_import_library_backup(move || {
+        let backup_path = Database::default_backup_path();
+        match s.db.import_backup_from(&backup_path) {
+            Ok((pl_count, sub_count)) => {
+                let loaded = ThemeSettings::load(&s.db).unwrap_or_default();
+                let eq_idx = loaded.eq_preset.clamp(0, 4);
+                s.sponsorblock_enabled
+                    .store(loaded.sponsorblock_enabled, Ordering::Relaxed);
+                *s.sb_cats.lock() = [
+                    loaded.sb_sponsor,
+                    loaded.sb_intro,
+                    loaded.sb_outro,
+                    loaded.sb_selfpromo,
+                    loaded.sb_interaction,
+                ];
+                s.dearrow_enabled
+                    .store(loaded.dearrow_enabled, Ordering::Relaxed);
+                s.eq_preset.store(eq_idx as u8, Ordering::Relaxed);
+                s.loudness_norm
+                    .store(loaded.loudness_norm, Ordering::Relaxed);
+                s.resume_playback
+                    .store(loaded.resume_playback, Ordering::Relaxed);
+                s.autoplay_up_next
+                    .store(loaded.autoplay_up_next, Ordering::Relaxed);
+                s.captions_enabled
+                    .store(loaded.captions_enabled, Ordering::Relaxed);
+                s.minimize_to_tray
+                    .store(loaded.minimize_to_tray, Ordering::Relaxed);
+                s.history_enabled
+                    .store(loaded.history_enabled, Ordering::Relaxed);
+                s.engine.send(PlayerCommand::SetVolume(loaded.volume));
+                s.engine.send(PlayerCommand::SetEqPreset(eq_idx as u8));
+                s.engine
+                    .send(PlayerCommand::SetLoudnessNorm(loaded.loudness_norm));
+
+                if let Some(app) = s.ui.upgrade() {
+                    app.global::<Theme>().set_preset_index(loaded.preset_index);
+                    app.global::<Theme>()
+                        .set_vibrancy_mode(SharedString::from(loaded.vibrancy_mode.as_str()));
+                    apply_windows_glass(&app, &loaded.vibrancy_mode);
+                    app.set_ambient_mode(loaded.ambient_mode);
+                    app.set_sponsorblock_enabled(loaded.sponsorblock_enabled);
+                    app.set_sb_sponsor(loaded.sb_sponsor);
+                    app.set_sb_intro(loaded.sb_intro);
+                    app.set_sb_outro(loaded.sb_outro);
+                    app.set_sb_selfpromo(loaded.sb_selfpromo);
+                    app.set_sb_interaction(loaded.sb_interaction);
+                    app.set_dearrow_enabled(loaded.dearrow_enabled);
+                    app.set_eq_preset(eq_idx);
+                    app.set_eq_preset_label(SharedString::from(EQ_SHORT_LABELS[eq_idx as usize]));
+                    app.set_loudness_norm(loaded.loudness_norm);
+                    app.set_download_dir(SharedString::from(loaded.download_dir.as_str()));
+                    app.set_resume_playback(loaded.resume_playback);
+                    app.set_autoplay_up_next(loaded.autoplay_up_next);
+                    app.set_captions_enabled(loaded.captions_enabled);
+                    app.set_caption_font_size(loaded.caption_font_size.clamp(14, 24));
+                    app.set_minimize_to_tray(loaded.minimize_to_tray);
+                    app.set_history_enabled(loaded.history_enabled);
+                    app.set_volume(loaded.volume.clamp(0.0, 1.0));
+                    app.set_dock_width(loaded.dock_width.clamp(440, 960));
+                    app.set_dock_height(loaded.dock_height.clamp(44, 84));
+                    app.set_watched_count(s.db.watch_history_count().unwrap_or(0) as i32);
+                    app.set_subscriptions_count(sub_count as i32);
+                    refresh_playlists_ui(&app, &s.db);
+                    refresh_downloads_ui(&app, &s.db);
+                    refresh_search_history_ui(&app, &s.db);
+                    app.set_settings_status(SharedString::from(format!(
+                        "Backup restored: {pl_count} playlists & {sub_count} subscriptions."
+                    )));
+                }
+            }
+            Err(_) => {
+                if let Some(app) = s.ui.upgrade() {
+                    app.set_settings_status(SharedString::from(format!(
+                        "No backup found at {}. Click Export JSON first.",
+                        backup_path.display()
+                    )));
+                }
+            }
+        }
     });
 
     let s = state.clone();
@@ -1368,6 +1979,20 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
 
         s.sponsorblock_enabled
             .store(def.sponsorblock_enabled, Ordering::Relaxed);
+        *s.sb_cats.lock() = [
+            def.sb_sponsor,
+            def.sb_intro,
+            def.sb_outro,
+            def.sb_selfpromo,
+            def.sb_interaction,
+        ];
+        s.dearrow_enabled
+            .store(def.dearrow_enabled, Ordering::Relaxed);
+        s.eq_preset.store(def.eq_preset as u8, Ordering::Relaxed);
+        s.loudness_norm.store(def.loudness_norm, Ordering::Relaxed);
+        s.loop_enabled.store(false, Ordering::Relaxed);
+        *s.ab_loop.lock() = (None, None);
+        *s.sleep_mode.lock() = SleepTimerMode::Off;
         s.resume_playback
             .store(def.resume_playback, Ordering::Relaxed);
         s.autoplay_up_next
@@ -1382,6 +2007,8 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
 
         s.engine.send(PlayerCommand::SetVolume(def.volume));
         s.engine.send(PlayerCommand::SetSpeed(1.0));
+        s.engine.send(PlayerCommand::SetEqPreset(0));
+        s.engine.send(PlayerCommand::SetLoudnessNorm(false));
 
         if let Some(app) = s.ui.upgrade() {
             app.global::<Theme>().set_preset_index(def.preset_index);
@@ -1390,6 +2017,21 @@ fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {
             apply_windows_glass(&app, &def.vibrancy_mode);
             app.set_ambient_mode(def.ambient_mode);
             app.set_sponsorblock_enabled(def.sponsorblock_enabled);
+            app.set_sb_sponsor(def.sb_sponsor);
+            app.set_sb_intro(def.sb_intro);
+            app.set_sb_outro(def.sb_outro);
+            app.set_sb_selfpromo(def.sb_selfpromo);
+            app.set_sb_interaction(def.sb_interaction);
+            app.set_dearrow_enabled(def.dearrow_enabled);
+            app.set_eq_preset(def.eq_preset);
+            app.set_eq_preset_label(SharedString::from("Flat"));
+            app.set_loudness_norm(def.loudness_norm);
+            app.set_loop_enabled(false);
+            app.set_ab_loop_label(SharedString::from("A-B"));
+            app.set_ab_start_ratio(-1.0);
+            app.set_ab_end_ratio(-1.0);
+            app.set_sleep_timer_label(SharedString::default());
+            app.set_download_dir(SharedString::from(def.download_dir.as_str()));
             app.set_resume_playback(def.resume_playback);
             app.set_autoplay_up_next(def.autoplay_up_next);
             app.set_captions_enabled(def.captions_enabled);
@@ -1415,6 +2057,7 @@ fn start_video_playback(s: AppState, vid: String) {
     s.active_captions.lock().clear();
     s.active_chapters.lock().clear();
     s.active_related.lock().clear();
+    *s.ab_loop.lock() = (None, None);
     s.up_next_canceled.store(false, Ordering::Relaxed);
 
     if let Some(app) = s.ui.upgrade() {
@@ -1432,6 +2075,9 @@ fn start_video_playback(s: AppState, vid: String) {
         app.set_active_chapter_title(SharedString::default());
         app.set_hover_chapter_title(SharedString::default());
         app.set_active_caption_text(SharedString::default());
+        app.set_ab_loop_label(SharedString::from("A-B"));
+        app.set_ab_start_ratio(-1.0);
+        app.set_ab_end_ratio(-1.0);
         app.set_up_next_countdown(0);
         app.set_up_next_title(SharedString::default());
         app.set_selected_itag(0);
@@ -1486,19 +2132,42 @@ fn start_video_playback(s: AppState, vid: String) {
             }
         }
 
-        // 2. Resolve live YouTube stream via InnerTube
-        let manifest = match s.client.fetch_player(&vid).await {
-            Ok(m) => m,
-            Err(err) => {
-                let ui_c = s.ui.clone();
-                let msg = format!("Stream resolution failed: {err}");
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(app) = ui_c.upgrade() {
-                        app.set_player_status(SharedString::from(msg.as_str()));
-                        app.set_is_playing(false);
-                    }
-                });
-                return;
+        // 2. Resolve live YouTube stream via InnerTube (reuse fresh prefetched manifest if < 12 min old)
+        let cached_manifest = {
+            let is_fresh = s
+                .manifest_timestamps
+                .lock()
+                .get(&vid)
+                .map(|t| t.elapsed() < Duration::from_secs(720))
+                .unwrap_or(false);
+            if is_fresh {
+                s.manifest_cache.lock().get(&vid).cloned()
+            } else {
+                None
+            }
+        };
+
+        let manifest = if let Some(m) = cached_manifest {
+            m
+        } else {
+            match s.client.fetch_player(&vid).await {
+                Ok(m) => {
+                    s.manifest_timestamps
+                        .lock()
+                        .insert(vid.clone(), Instant::now());
+                    m
+                }
+                Err(err) => {
+                    let ui_c = s.ui.clone();
+                    let msg = format!("Stream resolution failed: {err}");
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            app.set_player_status(SharedString::from(msg.as_str()));
+                            app.set_is_playing(false);
+                        }
+                    });
+                    return;
+                }
             }
         };
 
@@ -1698,11 +2367,21 @@ fn start_video_playback(s: AppState, vid: String) {
             }
         });
 
-        // 3. Concurrently load SponsorBlock segments
+        // 3. Concurrently load SponsorBlock segments (using user's selected categories)
         let s_sb = s.clone();
         let vid_sb = vid.clone();
         tokio::spawn(async move {
-            let segs = s_sb.client.fetch_sponsorblock_segments(&vid_sb).await;
+            let flags = *s_sb.sb_cats.lock();
+            const ALL_CATS: [&str; 5] = ["sponsor", "intro", "outro", "selfpromo", "interaction"];
+            let cats: Vec<&str> = ALL_CATS
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| flags[i].then_some(*c))
+                .collect();
+            let segs = s_sb
+                .client
+                .fetch_sponsorblock_segments(&vid_sb, &cats)
+                .await;
             if segs.is_empty() {
                 return;
             }
@@ -1719,6 +2398,33 @@ fn start_video_playback(s: AppState, vid: String) {
                 }
             });
         });
+
+        // 3b. Concurrently fetch DeArrow clean title when enabled
+        if s.dearrow_enabled.load(Ordering::Relaxed) {
+            let s_da = s.clone();
+            let vid_da = vid.clone();
+            tokio::spawn(async move {
+                if let Some(clean_title) = s_da.client.fetch_dearrow_title(&vid_da).await {
+                    if *s_da.active_video_id.lock() != vid_da {
+                        return;
+                    }
+                    let ui_c = s_da.ui.clone();
+                    let pip_c = s_da.pip.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = ui_c.upgrade() {
+                            let mut card = app.get_current_video();
+                            if card.id.as_str() == vid_da.as_str() {
+                                card.title = SharedString::from(clean_title.as_str());
+                                app.set_current_video(card);
+                            }
+                        }
+                        if let Some(pip) = pip_c.upgrade() {
+                            pip.set_video_title(SharedString::from(clean_title.as_str()));
+                        }
+                    });
+                }
+            });
+        }
 
         // 4. Concurrently load Closed Captions (prefer English)
         if let Some(cap_track) = manifest
@@ -1738,7 +2444,7 @@ fn start_video_playback(s: AppState, vid: String) {
             });
         }
 
-        // 5. Load Up Next + Likes/Comments concurrently in background
+        // 5. Load Up Next + Smart Prefetch Next Video + Likes/Comments concurrently in background
         let s_rel = s.clone();
         let vid_rel = vid.clone();
         tokio::spawn(async move {
@@ -1752,6 +2458,7 @@ fn start_video_playback(s: AppState, vid: String) {
                 }
                 if *s_rel.active_video_id.lock() == vid_rel {
                     *s_rel.active_related.lock() = related.clone();
+                    spawn_prefetch_next(s_rel.clone());
                 }
                 let thumbs = s_rel.client.fetch_thumbnails_parallel(&related).await;
                 let pairs: Vec<(VideoMetadata, DecodedImage)> =
@@ -2017,7 +2724,30 @@ fn set_search_models(
     app.set_is_loading(false);
 }
 
+fn spawn_prefetch_next(s: AppState) {
+    let Some(next) = peek_next_video(&s) else {
+        return;
+    };
+    let next_id = next.id;
+    let already_fresh = s
+        .manifest_timestamps
+        .lock()
+        .get(&next_id)
+        .map(|t| t.elapsed() < Duration::from_secs(600))
+        .unwrap_or(false);
+    if already_fresh {
+        return;
+    }
+    s.rt.clone().spawn(async move {
+        if let Ok(manifest) = s.client.fetch_player(&next_id).await {
+            s.manifest_cache.lock().insert(next_id.clone(), manifest);
+            s.manifest_timestamps.lock().insert(next_id, Instant::now());
+        }
+    });
+}
+
 fn save_theme_settings(app: &AppWindow, db: &Database) {
+    let dl_dir = app.get_download_dir().to_string();
     let _ = ThemeSettings {
         preset_index: app.global::<Theme>().get_preset_index(),
         vibrancy_mode: app.global::<Theme>().get_vibrancy_mode().to_string(),
@@ -2025,6 +2755,12 @@ fn save_theme_settings(app: &AppWindow, db: &Database) {
         dock_width: app.get_dock_width(),
         dock_height: app.get_dock_height(),
         sponsorblock_enabled: app.get_sponsorblock_enabled(),
+        sb_sponsor: app.get_sb_sponsor(),
+        sb_intro: app.get_sb_intro(),
+        sb_outro: app.get_sb_outro(),
+        sb_selfpromo: app.get_sb_selfpromo(),
+        sb_interaction: app.get_sb_interaction(),
+        dearrow_enabled: app.get_dearrow_enabled(),
         resume_playback: app.get_resume_playback(),
         minimize_to_tray: app.get_minimize_to_tray(),
         history_enabled: app.get_history_enabled(),
@@ -2032,6 +2768,13 @@ fn save_theme_settings(app: &AppWindow, db: &Database) {
         captions_enabled: app.get_captions_enabled(),
         caption_font_size: app.get_caption_font_size(),
         volume: app.get_volume(),
+        eq_preset: app.get_eq_preset(),
+        loudness_norm: app.get_loudness_norm(),
+        download_dir: if dl_dir.trim().is_empty() {
+            default_download_dir()
+        } else {
+            dl_dir
+        },
     }
     .save(db);
 }

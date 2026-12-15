@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -117,6 +117,8 @@ pub struct MfSessionHandles {
     pub volume_bits: Arc<AtomicU32>,
     pub speed_bits: Arc<AtomicU32>,
     pub audio_only: Arc<AtomicBool>,
+    pub eq_preset: Arc<AtomicU8>,
+    pub loudness_norm: Arc<AtomicBool>,
     pub stop: Arc<AtomicBool>,
     pub eof: Arc<AtomicBool>,
     pub video_seek_ms: Arc<AtomicI64>,
@@ -643,6 +645,8 @@ pub(crate) fn spawn_mf_playback(
     initial_muted: bool,
     initial_volume: f32,
     initial_speed: f32,
+    initial_eq_preset: u8,
+    initial_loudness_norm: bool,
     ui_weak: Weak<AppWindow>,
     pip_weak: Weak<PipWindow>,
     pip_open: Arc<AtomicBool>,
@@ -656,6 +660,8 @@ pub(crate) fn spawn_mf_playback(
     let volume_bits = Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()));
     let speed_bits = Arc::new(AtomicU32::new(initial_speed.clamp(0.5, 2.0).to_bits()));
     let audio_only = Arc::new(AtomicBool::new(initial_audio_only));
+    let eq_preset = Arc::new(AtomicU8::new(initial_eq_preset));
+    let loudness_norm = Arc::new(AtomicBool::new(initial_loudness_norm));
     let stop = Arc::new(AtomicBool::new(false));
     let eof = Arc::new(AtomicBool::new(false));
     let video_seek_ms = Arc::new(AtomicI64::new(-1));
@@ -678,6 +684,8 @@ pub(crate) fn spawn_mf_playback(
         let a_vol = volume_bits.clone();
         let a_speed = speed_bits.clone();
         let a_only = audio_only.clone();
+        let a_eq = eq_preset.clone();
+        let a_norm = loudness_norm.clone();
         let a_stop = stop.clone();
         let a_eof = eof.clone();
         let a_seek = audio_seek_ms.clone();
@@ -685,6 +693,8 @@ pub(crate) fn spawn_mf_playback(
         let a_clk_active = audio_clock_active.clone();
         let a_vid_frames = video_frames_rendered.clone();
         let a_ui = ui_weak.clone();
+        let a_pip = pip_weak.clone();
+        let a_pip_open = pip_open.clone();
         let has_video = video_source.is_some();
 
         std::thread::spawn(move || {
@@ -698,6 +708,8 @@ pub(crate) fn spawn_mf_playback(
                 a_vol,
                 a_speed,
                 a_only,
+                a_eq,
+                a_norm,
                 has_video,
                 a_vid_frames,
                 a_stop,
@@ -706,6 +718,8 @@ pub(crate) fn spawn_mf_playback(
                 a_clk,
                 a_clk_active,
                 a_ui,
+                a_pip,
+                a_pip_open,
             );
         });
     }
@@ -889,6 +903,7 @@ pub(crate) fn spawn_mf_playback(
                     if update_pip {
                         if let Some(pip) = pip_c.upgrade() {
                             pip.set_video_frame(img);
+                            pip.set_progress(progress);
                         }
                     }
                     pending.store(false, Ordering::Release);
@@ -939,6 +954,8 @@ pub(crate) fn spawn_mf_playback(
         volume_bits,
         speed_bits,
         audio_only,
+        eq_preset,
+        loudness_norm,
         stop,
         eof,
         video_seek_ms,
@@ -1271,6 +1288,8 @@ fn run_mf_audio_thread(
     volume_bits: Arc<AtomicU32>,
     speed_bits: Arc<AtomicU32>,
     audio_only: Arc<AtomicBool>,
+    eq_preset: Arc<AtomicU8>,
+    loudness_norm: Arc<AtomicBool>,
     has_video: bool,
     video_frames_rendered: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -1279,6 +1298,8 @@ fn run_mf_audio_thread(
     audio_clock_ms: Arc<AtomicU64>,
     audio_clock_active: Arc<AtomicBool>,
     ui_weak: Weak<AppWindow>,
+    pip_weak: Weak<PipWindow>,
+    pip_open: Arc<AtomicBool>,
 ) -> Result<()> {
     let _guard = ComMfGuard::init()?;
 
@@ -1302,6 +1323,8 @@ fn run_mf_audio_thread(
         muted,
         volume_bits,
         speed_bits.clone(),
+        eq_preset,
+        loudness_norm,
     )?;
 
     let audio_idx = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -1424,10 +1447,17 @@ fn run_mf_audio_thread(
                 let sec = clk / 1000;
                 let ts = format!("{}:{:02}", sec / 60, sec % 60);
                 let ui_c = ui_weak.clone();
+                let pip_c = pip_weak.clone();
+                let update_pip = pip_open.load(Ordering::Relaxed);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = ui_c.upgrade() {
                         app.set_playback_progress(progress);
                         app.set_current_time_text(SharedString::from(ts.as_str()));
+                    }
+                    if update_pip {
+                        if let Some(pip) = pip_c.upgrade() {
+                            pip.set_progress(progress);
+                        }
                     }
                 });
             }

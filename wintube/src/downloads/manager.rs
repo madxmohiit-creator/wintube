@@ -10,6 +10,7 @@ use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
 
+use crate::config::theme::ThemeSettings;
 use crate::innertube::client::InnerTubeClient;
 use crate::innertube::models::{PlayerManifest, VideoMetadata};
 use crate::storage::db::{Database, StoredDownload};
@@ -53,10 +54,15 @@ impl DownloadManager {
             .unwrap_or(0);
         let id = format!("dl-{nanos}");
 
-        let mut target_dir = dirs::video_dir()
-            .or_else(dirs::download_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
-        target_dir.push("WinTube");
+        let configured = ThemeSettings::load(&self.db)
+            .unwrap_or_default()
+            .download_dir;
+        let trimmed = configured.trim();
+        let target_dir = if !trimmed.is_empty() {
+            PathBuf::from(trimmed)
+        } else {
+            PathBuf::from(crate::config::theme::default_download_dir())
+        };
         let _ = std::fs::create_dir_all(&target_dir);
 
         let title = metadata
@@ -269,6 +275,33 @@ pub fn companion_audio_path_for(video_file_path: &str) -> Option<String> {
     )
 }
 
+pub fn open_in_explorer(path: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let p = Path::new(trimmed);
+        if p.is_dir() {
+            let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
+        } else if p.exists() {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{}", p.display()))
+                .spawn();
+        } else if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(parent)
+                .spawn();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+    }
+}
+
 struct DownloadPlan {
     primary_url: String,
     primary_len: Option<u64>,
@@ -401,7 +434,7 @@ async fn download_to_file(
         .open(dest_path)
         .await
         .map_err(|_| DownloadOutcome::Failed {
-            msg: "Cannot write to Videos\\WinTube".to_string(),
+            msg: "Cannot write to download folder".to_string(),
             retry_client: false,
         })?;
 

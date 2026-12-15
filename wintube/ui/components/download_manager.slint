@@ -3,18 +3,84 @@ import { DownloadItemData } from "../types.slint";
 
 export component DownloadManagerView inherits VerticalLayout {
     in property <[DownloadItemData]> downloads;
+    in property <string> download-dir: "";
     callback pause-resume(string);
     callback retry-download(string, string, string);
     callback cancel-download(string);
     callback play-offline(string);
+    callback open-in-folder(string);
+    callback open-downloads-folder();
 
     spacing: 18px;
 
-    Text {
-        text: "Download Manager & Offline Library";
-        color: Theme.text-primary;
-        font-size: 24px;
-        font-weight: 700;
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 12px;
+
+        VerticalLayout {
+            spacing: 3px;
+            Text {
+                text: "Download Manager & Offline Library";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 700;
+            }
+            if root.download-dir != "": Text {
+                text: "Save location: " + root.download-dir;
+                color: Theme.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 136px;
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: of-hdr-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass;
+                border-width: 1px;
+                border-color: of-hdr-ta.has-hover ? Theme.accent : Theme.border-strong;
+                animate background { duration: 140ms; }
+
+                of-hdr-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.open-downloads-folder(); }
+                }
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 7px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 3 7 L 3 19 L 21 19 L 21 9 L 12 9 L 10 7 Z";
+                            stroke: Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+                    }
+
+                    Text {
+                        text: "Open Folder";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
     }
 
     if root.downloads.length == 0: Rectangle {
@@ -69,7 +135,7 @@ export component DownloadManagerView inherits VerticalLayout {
                         spacing: 8px;
 
                         if item.status == "completed": Rectangle {
-                            width: 108px;
+                            width: 104px;
                             height: 32px;
                             border-radius: 8px;
                             background: Theme.accent;
@@ -86,6 +152,47 @@ export component DownloadManagerView inherits VerticalLayout {
                                 font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                            }
+                        }
+
+                        if item.status == "completed": Rectangle {
+                            width: 84px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: show-fl-ta.has-hover ? #ffffff24 : #ffffff12;
+                            border-width: 1px;
+                            border-color: Theme.border-hairline;
+                            show-fl-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.open-in-folder(item.file-path); }
+                            }
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                alignment: center;
+                                spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Path {
+                                        width: 13px;
+                                        height: 13px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        commands: "M 3 7 L 3 19 L 21 19 L 21 9 L 12 9 L 10 7 Z";
+                                        stroke: Theme.text-primary;
+                                        stroke-width: 2px;
+                                        fill: transparent;
+                                    }
+                                }
+                                Text {
+                                    text: "Folder";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
 

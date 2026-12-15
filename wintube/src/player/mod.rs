@@ -45,6 +45,8 @@ pub enum PlayerCommand {
     SetVolume(f32),
     SetSpeed(f32),
     SetAudioOnly(bool),
+    SetEqPreset(u8),
+    SetLoudnessNorm(bool),
     Stop,
 }
 
@@ -81,6 +83,8 @@ impl VideoEngine {
         pip_weak: Weak<PipWindow>,
         pip_open: Arc<AtomicBool>,
         initial_volume: f32,
+        initial_eq_preset: u8,
+        initial_loudness_norm: bool,
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<PlayerCommand>();
         let proxy = LocalMediaProxy::start(&rt, innertube.http_client().clone(), innertube).ok();
@@ -119,6 +123,8 @@ impl VideoEngine {
             let mut muted = false;
             let mut volume = initial_volume.clamp(0.0, 1.0);
             let mut speed = 1.0f32;
+            let mut eq_preset = initial_eq_preset.min(4);
+            let mut loudness_norm = initial_loudness_norm;
             let session_gen = Arc::new(AtomicU64::new(0));
 
             while let Some(cmd) = rx.recv().await {
@@ -220,6 +226,8 @@ impl VideoEngine {
                                 muted,
                                 volume,
                                 speed,
+                                eq_preset,
+                                loudness_norm,
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
@@ -249,6 +257,8 @@ impl VideoEngine {
                                 start_secs,
                                 volume,
                                 speed,
+                                eq_preset,
+                                loudness_norm,
                             );
                             set_ui_playing(
                                 &ui_weak,
@@ -312,6 +322,8 @@ impl VideoEngine {
                                 muted,
                                 volume,
                                 speed,
+                                eq_preset,
+                                loudness_norm,
                                 ui_weak.clone(),
                                 pip_weak.clone(),
                                 pip_open.clone(),
@@ -420,6 +432,24 @@ impl VideoEngine {
                         #[cfg(target_os = "windows")]
                         if let Some(h) = &session.mf {
                             h.audio_only.store(ao, Ordering::Relaxed);
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        let _ = ao;
+                    }
+
+                    PlayerCommand::SetEqPreset(preset) => {
+                        eq_preset = preset.min(4);
+                        #[cfg(target_os = "windows")]
+                        if let Some(h) = &session.mf {
+                            h.eq_preset.store(eq_preset, Ordering::Relaxed);
+                        }
+                    }
+
+                    PlayerCommand::SetLoudnessNorm(enabled) => {
+                        loudness_norm = enabled;
+                        #[cfg(target_os = "windows")]
+                        if let Some(h) = &session.mf {
+                            h.loudness_norm.store(enabled, Ordering::Relaxed);
                         }
                     }
 

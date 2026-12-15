@@ -35,12 +35,20 @@ export component PlayerStage inherits Rectangle {
     in property <[ChapterData]> chapters;
     in property <int> up-next-countdown: 0;
     in property <string> up-next-title: "";
+    in property <bool> loop-enabled: false;
+    in property <string> ab-loop-label: "A-B";
+    in property <float> ab-start-ratio: -1.0;
+    in property <float> ab-end-ratio: -1.0;
+    in property <string> eq-preset-label: "Flat";
     in property <length> stage-height: 520px;
 
     callback toggle-play();
     callback toggle-mute();
     callback set-volume(float);
     callback cycle-speed();
+    callback toggle-loop();
+    callback cycle-ab-loop();
+    callback cycle-eq-preset();
     callback toggle-captions();
     callback toggle-theater();
     callback toggle-fullscreen();
@@ -57,6 +65,9 @@ export component PlayerStage inherits Rectangle {
         || ff-ta.has-hover
         || mute-ta.has-hover
         || vol-ta.has-hover
+        || loop-ta.has-hover
+        || ab-ta.has-hover
+        || eq-ta.has-hover
         || spd-ta.has-hover
         || cc-ta.has-hover
         || th-hud-ta.has-hover
@@ -373,6 +384,23 @@ export component PlayerStage inherits Rectangle {
                             background: seg.category == "sponsor" ? #22c55e : seg.category == "selfpromo" ? #f59e0b : #38bdf8;
                         }
 
+                        // A-B Loop range highlight on scrubber
+                        if root.ab-start-ratio >= 0.0 && root.ab-end-ratio > root.ab-start-ratio: Rectangle {
+                            x: parent.width * Math.clamp(root.ab-start-ratio, 0.0, 1.0);
+                            y: 0px;
+                            width: Math.max(4px, parent.width * Math.clamp(root.ab-end-ratio - root.ab-start-ratio, 0.0, 1.0));
+                            height: 100%;
+                            background: #f59e0bcc;
+                        }
+
+                        if root.ab-start-ratio >= 0.0 && root.ab-end-ratio <= root.ab-start-ratio: Rectangle {
+                            x: parent.width * Math.clamp(root.ab-start-ratio, 0.0, 1.0);
+                            y: 0px;
+                            width: 3px;
+                            height: 100%;
+                            background: #f59e0b;
+                        }
+
                         // Chapter tick notches
                         for ch in root.chapters: Rectangle {
                             x: parent.width * Math.clamp(ch.ratio, 0.0, 1.0);
@@ -620,9 +648,88 @@ export component PlayerStage inherits Rectangle {
                             }
                         }
 
+                        // Loop Video Toggle Button
+                        Rectangle {
+                            width: 32px;
+                            height: 30px;
+                            border-radius: 7px;
+                            background: root.loop-enabled ? Theme.accent-soft : (loop-ta.has-hover ? #ffffff26 : #ffffff14);
+                            border-width: root.loop-enabled ? 1px : 0px;
+                            border-color: Theme.accent;
+
+                            loop-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-loop(); }
+                            }
+                            Path {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 14px;
+                                height: 14px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: "M 17 2 L 21 6 L 17 10 M 3 11 L 3 9 A 4 4 0 0 1 7 5 L 21 5 M 7 22 L 3 18 L 7 14 M 21 13 L 21 15 A 4 4 0 0 1 17 19 L 3 19";
+                                stroke: root.loop-enabled ? Theme.accent : Theme.text-primary;
+                                stroke-width: 2px;
+                                fill: transparent;
+                            }
+                        }
+
+                        // A-B Loop Cycle Pill (Set A -> Set B -> Clear)
+                        Rectangle {
+                            width: 44px;
+                            height: 30px;
+                            border-radius: 7px;
+                            background: root.ab-start-ratio >= 0.0 ? #f59e0b38 : (ab-ta.has-hover ? #ffffff26 : #ffffff14);
+                            border-width: root.ab-start-ratio >= 0.0 ? 1px : 0px;
+                            border-color: #f59e0b;
+
+                            ab-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cycle-ab-loop(); }
+                            }
+                            Text {
+                                text: root.ab-loop-label;
+                                color: root.ab-start-ratio >= 0.0 ? #fbbf24 : Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Live 5-Band EQ Preset Pill
+                        Rectangle {
+                            width: 46px;
+                            height: 30px;
+                            border-radius: 7px;
+                            background: root.eq-preset-label != "Flat" ? Theme.accent-soft : (eq-ta.has-hover ? #ffffff26 : #ffffff14);
+                            border-width: root.eq-preset-label != "Flat" ? 1px : 0px;
+                            border-color: Theme.accent;
+
+                            eq-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cycle-eq-preset(); }
+                            }
+                            Text {
+                                text: root.eq-preset-label == "Flat" ? "EQ" : root.eq-preset-label;
+                                color: root.eq-preset-label != "Flat" ? Theme.accent : Theme.text-primary;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
                         // Playback Speed Cycle Pill (0.5x - 2x)
                         Rectangle {
-                            width: 48px;
+                            width: 46px;
                             height: 30px;
                             border-radius: 7px;
                             background: root.speed-label != "1×" ? Theme.accent-soft : (spd-ta.has-hover ? #ffffff26 : #ffffff14);
@@ -1809,6 +1916,12 @@ export component VideoPlayerView inherits VerticalLayout {
     in property <[QueueItemData]> queue-items;
     in property <int> up-next-countdown: 0;
     in property <string> up-next-title: "";
+    in property <bool> loop-enabled: false;
+    in property <string> ab-loop-label: "A-B";
+    in property <float> ab-start-ratio: -1.0;
+    in property <float> ab-end-ratio: -1.0;
+    in property <string> sleep-timer-label: "";
+    in property <string> eq-preset-label: "Flat";
     in property <length> available-width: 1352px;
 
     // Live Like / Dislike, Comments & Related
@@ -1825,6 +1938,10 @@ export component VideoPlayerView inherits VerticalLayout {
     callback toggle-mute();
     callback set-volume(float);
     callback cycle-speed();
+    callback toggle-loop();
+    callback cycle-ab-loop();
+    callback cycle-sleep-timer();
+    callback cycle-eq-preset();
     callback toggle-captions();
     callback toggle-audio-only();
     callback toggle-fullscreen();
@@ -1911,6 +2028,50 @@ export component VideoPlayerView inherits VerticalLayout {
         HorizontalLayout {
             spacing: 10px;
             alignment: end;
+
+            // Sleep Timer Cycle Button (Off -> 15m -> 30m -> 60m -> End of Video)
+            Rectangle {
+                height: 36px;
+                width: root.sleep-timer-label != "" ? 116px : 92px;
+                border-radius: 10px;
+                background: root.sleep-timer-label != "" ? Theme.accent-soft : (slp-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
+                border-width: 1px;
+                border-color: root.sleep-timer-label != "" ? Theme.accent : Theme.border-hairline;
+
+                slp-ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.cycle-sleep-timer(); }
+                }
+
+                HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 21 12.8 A 9 9 0 1 1 11.2 3 A 7 7 0 0 0 21 12.8 Z";
+                            stroke: root.sleep-timer-label != "" ? Theme.accent : Theme.text-primary;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+                    }
+                    Text {
+                        text: root.sleep-timer-label != "" ? root.sleep-timer-label : "Sleep";
+                        color: root.sleep-timer-label != "" ? Theme.accent : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
 
             Rectangle {
                 height: 36px;
@@ -2129,12 +2290,20 @@ export component VideoPlayerView inherits VerticalLayout {
             chapters: root.chapters;
             up-next-countdown: root.up-next-countdown;
             up-next-title: root.up-next-title;
+            loop-enabled: root.loop-enabled;
+            ab-loop-label: root.ab-loop-label;
+            ab-start-ratio: root.ab-start-ratio;
+            ab-end-ratio: root.ab-end-ratio;
+            eq-preset-label: root.eq-preset-label;
             stage-height: root.theater-stage-height;
 
             toggle-play => { root.toggle-play(); }
             toggle-mute => { root.toggle-mute(); }
             set-volume(v) => { root.set-volume(v); }
             cycle-speed => { root.cycle-speed(); }
+            toggle-loop => { root.toggle-loop(); }
+            cycle-ab-loop => { root.cycle-ab-loop(); }
+            cycle-eq-preset => { root.cycle-eq-preset(); }
             toggle-captions => { root.toggle-captions(); }
             toggle-theater => { root.theater-mode = !root.theater-mode; }
             toggle-fullscreen => { root.toggle-fullscreen(); }
@@ -2251,12 +2420,20 @@ export component VideoPlayerView inherits VerticalLayout {
                         chapters: root.chapters;
                         up-next-countdown: root.up-next-countdown;
                         up-next-title: root.up-next-title;
+                        loop-enabled: root.loop-enabled;
+                        ab-loop-label: root.ab-loop-label;
+                        ab-start-ratio: root.ab-start-ratio;
+                        ab-end-ratio: root.ab-end-ratio;
+                        eq-preset-label: root.eq-preset-label;
                         stage-height: root.normal-stage-height;
 
                         toggle-play => { root.toggle-play(); }
                         toggle-mute => { root.toggle-mute(); }
                         set-volume(v) => { root.set-volume(v); }
                         cycle-speed => { root.cycle-speed(); }
+                        toggle-loop => { root.toggle-loop(); }
+                        cycle-ab-loop => { root.cycle-ab-loop(); }
+                        cycle-eq-preset => { root.cycle-eq-preset(); }
                         toggle-captions => { root.toggle-captions(); }
                         toggle-theater => { root.theater-mode = !root.theater-mode; }
                         toggle-fullscreen => { root.toggle-fullscreen(); }

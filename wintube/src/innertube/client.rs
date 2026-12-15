@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use futures_util::stream::{self, StreamExt};
+use parking_lot::RwLock as SyncRwLock;
 use reqwest::Client;
 use serde_json::{json, Value};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -50,6 +53,9 @@ pub struct InnerTubeClient {
     http: Client,
     web_session: Arc<RwLock<Option<WebSession>>>,
     client_visitors: Arc<RwLock<HashMap<String, String>>>,
+    thumb_cache_dir: PathBuf,
+    thumb_mem: Arc<SyncRwLock<HashMap<String, SharedPixelBuffer<Rgba8Pixel>>>>,
+    thumb_writes: Arc<AtomicU64>,
 }
 
 impl InnerTubeClient {
@@ -59,11 +65,28 @@ impl InnerTubeClient {
             .pool_max_idle_per_host(16)
             .tcp_nodelay(true)
             .build()?;
+        let thumb_cache_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("WinTube")
+            .join("thumb_cache");
+        let _ = std::fs::create_dir_all(&thumb_cache_dir);
         Ok(Self {
             http,
             web_session: Arc::new(RwLock::new(None)),
             client_visitors: Arc::new(RwLock::new(HashMap::new())),
+            thumb_cache_dir,
+            thumb_mem: Arc::new(SyncRwLock::new(HashMap::new())),
+            thumb_writes: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    pub fn clear_disk_thumbnail_cache(&self) {
+        self.thumb_mem.write().clear();
+        if let Ok(entries) = std::fs::read_dir(&self.thumb_cache_dir) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     pub fn http_client(&self) -> &Client {
@@ -188,11 +211,42 @@ impl InnerTubeClient {
             return None;
         }
         let normalized = normalize_https_url(url);
-        let bytes = self.fetch_bytes(&normalized).await.ok()?;
+
+        // 1. Fast RAM cache lookup
+        if let Some(hit) = self.thumb_mem.read().get(&normalized).cloned() {
+            return Some(hit);
+        }
+
+        // 2. Persistent LRU disk cache lookup
+        let cache_name = format!("{:016x}.img", fnv1a_64(normalized.as_bytes()));
+        let cache_path = self.thumb_cache_dir.join(cache_name);
+        let bytes = match tokio::fs::read(&cache_path).await {
+            Ok(b) if !b.is_empty() => b,
+            _ => {
+                let fetched = self.fetch_bytes(&normalized).await.ok()?;
+                if !fetched.is_empty() && fetched.len() < 4_000_000 {
+                    let _ = tokio::fs::write(&cache_path, &fetched).await;
+                    let writes = self.thumb_writes.fetch_add(1, Ordering::Relaxed) + 1;
+                    if writes % 40 == 0 {
+                        let dir = self.thumb_cache_dir.clone();
+                        tokio::task::spawn_blocking(move || prune_disk_cache(&dir, 260));
+                    }
+                }
+                fetched
+            }
+        };
+
         let decoded = image::load_from_memory(&bytes).ok()?;
         let rgba = decoded.to_rgba8();
         let (w, h) = rgba.dimensions();
-        Some(SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h))
+        let buf = SharedPixelBuffer::clone_from_slice(rgba.as_raw(), w, h);
+
+        let mut mem = self.thumb_mem.write();
+        if mem.len() >= 140 {
+            mem.clear();
+        }
+        mem.insert(normalized, buf.clone());
+        Some(buf)
     }
 
     async fn fetch_images_parallel(&self, urls: Vec<String>) -> Vec<DecodedImage> {
@@ -1158,10 +1212,22 @@ impl InnerTubeClient {
         })
     }
 
-    /// Queries SponsorBlock public API for skip segments (sponsor, intro, outro, selfpromo, interaction).
-    pub async fn fetch_sponsorblock_segments(&self, video_id: &str) -> Vec<SponsorSegment> {
+    /// Queries SponsorBlock public API for skip segments across the user's selected categories.
+    pub async fn fetch_sponsorblock_segments(
+        &self,
+        video_id: &str,
+        categories: &[&str],
+    ) -> Vec<SponsorSegment> {
+        if categories.is_empty() {
+            return Vec::new();
+        }
+        let encoded_cats = categories
+            .iter()
+            .map(|c| format!("%22{c}%22"))
+            .collect::<Vec<_>>()
+            .join("%2C");
         let url = format!(
-            "https://sponsor.ajay.app/api/skipSegments?videoID={video_id}&categories=%5B%22sponsor%22%2C%22intro%22%2C%22outro%22%2C%22selfpromo%22%2C%22interaction%22%5D"
+            "https://sponsor.ajay.app/api/skipSegments?videoID={video_id}&categories=%5B{encoded_cats}%5D"
         );
         let Ok(resp) = self
             .http
@@ -1204,6 +1270,41 @@ impl InnerTubeClient {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         out
+    }
+
+    /// Queries DeArrow crowdsourced branding API for clean, non-clickbait titles.
+    pub async fn fetch_dearrow_title(&self, video_id: &str) -> Option<String> {
+        if video_id.is_empty() {
+            return None;
+        }
+        let url = format!("https://sponsor.ajay.app/api/branding?videoID={video_id}");
+        let resp = self
+            .http
+            .get(url)
+            .header("User-Agent", DESKTOP_UA)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json = resp.json::<Value>().await.ok()?;
+        let titles = json["titles"].as_array()?;
+        for item in titles {
+            let votes = item["votes"].as_i64().unwrap_or(0);
+            let locked = item["locked"].as_bool().unwrap_or(false);
+            let original = item["original"].as_bool().unwrap_or(false);
+            if !original && (locked || votes >= 0) {
+                if let Some(raw) = item["title"].as_str() {
+                    let clean = raw.replace('>', "").trim().to_string();
+                    if !clean.is_empty() {
+                        return Some(clean);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Downloads timed captions in YouTube `json3` format for native glass subtitle rendering.
@@ -1357,5 +1458,39 @@ fn collect_search_payload(
             collect_video_renderers(data, videos, seen_videos, 30);
             videos.len() >= 8
         }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn prune_disk_cache(dir: &Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((e.path(), modified))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(_, t)| *t);
+    let remove_count = files.len().saturating_sub(max_files);
+    for (p, _) in files.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(p);
     }
 }
