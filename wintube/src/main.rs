@@ -16,7 +16,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, LogicalSize, ModelRc, PhysicalPosition,
+    SharedString, VecModel, Weak,
+};
 use tokio::runtime::Runtime;
 
 use crate::config::theme::ThemeSettings;
@@ -1034,6 +1037,88 @@ fn bind_player_and_pip(ui: &AppWindow, pip: &PipWindow, state: &AppState) {
             app.set_player_status(SharedString::default());
         }
     });
+
+    // Native jitter-free PiP window dragging (uses physical Win32 cursor coords so there is zero DPI or feedback-loop jitter)
+    let pip_drag_offset: Arc<Mutex<Option<(i32, i32)>>> = Arc::new(Mutex::new(None));
+
+    let s = state.clone();
+    let drag_start_offset = pip_drag_offset.clone();
+    pip.on_drag_start(move || {
+        if let Some(pip_win) = s.pip.upgrade() {
+            #[cfg(target_os = "windows")]
+            if let Some((cx, cy)) = cursor_screen_pos() {
+                let pos = pip_win.window().position();
+                *drag_start_offset.lock() = Some((pos.x - cx, pos.y - cy));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (&pip_win, &drag_start_offset);
+            }
+        }
+    });
+
+    let s = state.clone();
+    let drag_move_offset = pip_drag_offset.clone();
+    pip.on_drag_move(move |dx, dy| {
+        if let Some(pip_win) = s.pip.upgrade() {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (dx, dy);
+                if let (Some((ox, oy)), Some((cx, cy))) =
+                    (*drag_move_offset.lock(), cursor_screen_pos())
+                {
+                    pip_win
+                        .window()
+                        .set_position(PhysicalPosition::new(cx + ox, cy + oy));
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = &drag_move_offset;
+                let scale = pip_win.window().scale_factor().max(1.0);
+                let pos = pip_win.window().position();
+                pip_win.window().set_position(PhysicalPosition::new(
+                    pos.x + (dx * scale).round() as i32,
+                    pos.y + (dy * scale).round() as i32,
+                ));
+            }
+        }
+    });
+
+    let drag_end_offset = pip_drag_offset.clone();
+    pip.on_drag_end(move || {
+        *drag_end_offset.lock() = None;
+    });
+
+    // Cycle PiP window size: M (420×236) -> L (560×315) -> S (320×180)
+    let pip_size_idx = Arc::new(Mutex::new(1usize));
+    let s = state.clone();
+    pip.on_cycle_size(move || {
+        const SIZES: [(&str, f32, f32); 3] = [
+            ("S", 320.0, 180.0),
+            ("M", 420.0, 236.0),
+            ("L", 560.0, 315.0),
+        ];
+        let next = {
+            let mut idx = pip_size_idx.lock();
+            *idx = (*idx + 1) % SIZES.len();
+            *idx
+        };
+        let (label, w, h) = SIZES[next];
+        if let Some(pip_win) = s.pip.upgrade() {
+            pip_win.set_size_label(SharedString::from(label));
+            pip_win.window().set_size(LogicalSize::new(w, h));
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+fn cursor_screen_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    Some((pt.x, pt.y))
 }
 
 fn bind_library_and_settings(ui: &AppWindow, state: &AppState) {

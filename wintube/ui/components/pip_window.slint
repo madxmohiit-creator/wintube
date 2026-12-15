@@ -2,8 +2,10 @@ import { Theme } from "../theme.slint";
 
 export component PipWindow inherits Window {
     title: "WinTube PiP";
-    width: 420px;
-    height: 236px;
+    preferred-width: 420px;
+    preferred-height: 236px;
+    min-width: 280px;
+    min-height: 158px;
     always-on-top: true;
     no-frame: true;
     background: transparent;
@@ -11,16 +13,28 @@ export component PipWindow inherits Window {
     in property <image> video-frame;
     in property <string> video-title: "";
     in property <bool> is-playing: true;
+    in property <string> size-label: "M";
 
     callback toggle-play();
     callback restore-main();
     callback close-pip();
+    callback cycle-size();
+    callback drag-start();
+    callback drag-move(float, float);
+    callback drag-end();
+
+    property <bool> is-dragging: false;
+    property <bool> did-drag: false;
+    property <length> press-x: 0px;
+    property <length> press-y: 0px;
 
     // Keep controls visible when hovering anywhere in PiP, including directly on top of buttons
     property <bool> controls-hovered: hover-area.has-hover
+        || size-ta.has-hover
         || close-ta.has-hover
         || play-ta.has-hover
         || expand-ta.has-hover
+        || root.is-dragging
         || !root.is-playing;
 
     Rectangle {
@@ -29,8 +43,10 @@ export component PipWindow inherits Window {
         border-radius: 16px;
         background: #090b10;
         border-width: 1px;
-        border-color: Theme.border-strong;
+        border-color: root.is-dragging ? Theme.accent : Theme.border-strong;
         clip: true;
+
+        animate border-color { duration: 140ms; }
 
         Image {
             width: 100%;
@@ -39,10 +55,50 @@ export component PipWindow inherits Window {
             image-fit: contain;
         }
 
+        // Drag anywhere on the PiP window to move it across your screen; quick click toggles Play/Pause
         hover-area := TouchArea {
             width: 100%;
             height: 100%;
-            clicked => { root.toggle-play(); }
+            mouse-cursor: move;
+
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.is-dragging = true;
+                    root.did-drag = false;
+                    root.press-x = self.mouse-x;
+                    root.press-y = self.mouse-y;
+                    root.drag-start();
+                } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                    if (root.is-dragging) {
+                        root.is-dragging = false;
+                        root.drag-end();
+                        if (!root.did-drag) {
+                            root.toggle-play();
+                        }
+                        root.did-drag = false;
+                    }
+                } else if (ev.kind == PointerEventKind.cancel) {
+                    root.is-dragging = false;
+                    root.did-drag = false;
+                    root.drag-end();
+                }
+            }
+
+            moved => {
+                if (root.is-dragging && self.pressed) {
+                    if (!root.did-drag
+                        && (Math.abs((self.mouse-x - root.press-x) / 1px) > 4.0
+                            || Math.abs((self.mouse-y - root.press-y) / 1px) > 4.0)) {
+                        root.did-drag = true;
+                    }
+                    if (root.did-drag) {
+                        root.drag-move(
+                            (self.mouse-x - root.press-x) / 1px,
+                            (self.mouse-y - root.press-y) / 1px
+                        );
+                    }
+                }
+            }
         }
 
         Rectangle {
@@ -50,7 +106,7 @@ export component PipWindow inherits Window {
             animate opacity { duration: 150ms; easing: ease-out; }
             width: 100%;
             height: 100%;
-            background: @linear-gradient(180deg, #000000b8 0%, transparent 45%, #000000d4 100%);
+            background: @linear-gradient(180deg, #000000c4 0%, transparent 44%, #000000dc 100%);
 
             VerticalLayout {
                 padding: 12px;
@@ -60,37 +116,95 @@ export component PipWindow inherits Window {
                     alignment: space-between;
                     spacing: 8px;
 
-                    Text {
+                    HorizontalLayout {
                         horizontal-stretch: 1;
-                        text: root.video-title;
-                        color: #ffffff;
-                        font-size: 12px;
-                        font-weight: 600;
-                        overflow: elide;
-                        vertical-alignment: center;
-                    }
+                        spacing: 7px;
+                        alignment: start;
 
-                    Rectangle {
-                        width: 28px;
-                        height: 28px;
-                        border-radius: 14px;
-                        background: close-ta.has-hover ? #ef4444d8 : #00000099;
-                        animate background { duration: 120ms; }
-
-                        close-ta := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            mouse-cursor: pointer;
-                            clicked => { root.close-pip(); }
+                        // Subtle drag grip icon so users immediately know PiP is draggable
+                        VerticalLayout {
+                            alignment: center;
+                            Path {
+                                width: 14px;
+                                height: 14px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: "M 5 9 L 19 9 M 5 15 L 19 15";
+                                stroke: #ffffffaa;
+                                stroke-width: 2.2px;
+                                fill: transparent;
+                            }
                         }
 
                         Text {
-                            text: "×";
+                            horizontal-stretch: 1;
+                            text: root.video-title;
                             color: #ffffff;
-                            font-size: 16px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
                             vertical-alignment: center;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        // Cycle PiP window size: S (320×180) · M (420×236) · L (560×315)
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: size-ta.has-hover ? #ffffff36 : #00000099;
+                            border-width: 1px;
+                            border-color: #ffffff28;
+                            animate background { duration: 120ms; }
+
+                            size-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.cycle-size(); }
+                            }
+
+                            Text {
+                                text: root.size-label;
+                                color: #ffffff;
+                                font-size: 11px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Close PiP
+                        Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: close-ta.has-hover ? #ef4444d8 : #00000099;
+                            animate background { duration: 120ms; }
+
+                            close-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.close-pip(); }
+                            }
+
+                            Path {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 12px;
+                                height: 12px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                                stroke: #ffffff;
+                                stroke-width: 2.4px;
+                                fill: transparent;
+                            }
                         }
                     }
                 }
@@ -100,7 +214,7 @@ export component PipWindow inherits Window {
                     alignment: center;
 
                     Rectangle {
-                        width: 88px;
+                        width: 92px;
                         height: 34px;
                         border-radius: 9px;
                         background: play-ta.has-hover ? Theme.accent.brighter(0.14) : Theme.accent;
@@ -113,18 +227,37 @@ export component PipWindow inherits Window {
                             clicked => { root.toggle-play(); }
                         }
 
-                        Text {
-                            text: root.is-playing ? "Pause" : "Play";
-                            color: #ffffff;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 12px;
+                                    height: 12px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: root.is-playing
+                                        ? "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z"
+                                        : "M 6 4 L 20 12 L 6 20 Z";
+                                    fill: #ffffff;
+                                    stroke: transparent;
+                                }
+                            }
+                            Text {
+                                text: root.is-playing ? "Pause" : "Play";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 
                     Rectangle {
-                        width: 98px;
+                        width: 102px;
                         height: 34px;
                         border-radius: 9px;
                         background: expand-ta.has-hover ? #ffffff42 : #ffffff26;
@@ -139,13 +272,31 @@ export component PipWindow inherits Window {
                             clicked => { root.restore-main(); }
                         }
 
-                        Text {
-                            text: "Expand";
-                            color: #ffffff;
-                            font-size: 12px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            alignment: center;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 13px;
+                                    height: 13px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M 4 9 L 4 4 L 9 4 M 15 4 L 20 4 L 20 9 M 20 15 L 20 20 L 15 20 M 9 20 L 4 20 L 4 15";
+                                    stroke: #ffffff;
+                                    stroke-width: 2px;
+                                    fill: transparent;
+                                }
+                            }
+                            Text {
+                                text: "Expand";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
