@@ -3,9 +3,11 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Download,
   Edit3,
   FolderPlus,
   ListVideo,
+  Music2,
   Play,
   Trash2,
   X,
@@ -21,6 +23,7 @@ interface PlaylistsViewProps {
   onRemoveVideo: (playlistId: string, videoId: string) => void;
   onReorderVideo: (playlistId: string, videoId: string, direction: 'up' | 'down') => void;
   onPlayPlaylist: (videos: VideoItem[]) => void;
+  onBatchDownloadPlaylist: (videos: VideoItem[], audioOnly: boolean) => void;
   onPlayVideo: (video: VideoItem) => void;
 }
 
@@ -33,6 +36,7 @@ export function PlaylistsView({
   onRemoveVideo,
   onReorderVideo,
   onPlayPlaylist,
+  onBatchDownloadPlaylist,
   onPlayVideo,
 }: PlaylistsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(playlists[0]?.id ?? '');
@@ -75,15 +79,15 @@ export function PlaylistsView({
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="New playlist name..."
-            className="glass-panel rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none w-48"
+            placeholder="Create a new local playlist..."
+            className="glass-panel rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none w-52"
           />
           <input
             type="text"
             value={newDesc}
             onChange={(e) => setNewDesc(e.target.value)}
             placeholder="Short note (optional)"
-            className="glass-panel rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none w-48 hidden sm:block"
+            className="glass-panel rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none w-44 hidden sm:block"
           />
           <button
             type="submit"
@@ -91,7 +95,7 @@ export function PlaylistsView({
             style={{ backgroundColor: 'var(--at-accent)' }}
           >
             <FolderPlus className="h-3.5 w-3.5" />
-            <span>Create</span>
+            <span>Create Playlist</span>
           </button>
         </form>
       </div>
@@ -157,7 +161,7 @@ export function PlaylistsView({
                           {pl.name}
                         </div>
                         <div className="mt-1 text-xs text-slate-400 line-clamp-1">
-                          {pl.description}
+                          {pl.description || 'Local collection'}
                         </div>
                         <div className="mt-2 font-mono text-[11px] tabular-nums text-slate-400">
                           {pl.videoIds.length} videos · Created {pl.createdAt}
@@ -205,20 +209,42 @@ export function PlaylistsView({
                     {activePlaylist.name}
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    {activePlaylist.description} · {activeVideos.length} queued items
+                    {activePlaylist.description || 'Local collection'} · {activeVideos.length} queued items
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={activeVideos.length === 0}
-                  onClick={() => onPlayPlaylist(activeVideos)}
-                  className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                  style={{ backgroundColor: 'var(--at-accent)' }}
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Play All Sequentially</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={activeVideos.length === 0}
+                    onClick={() => onBatchDownloadPlaylist(activeVideos, false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.07] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Save Video</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={activeVideos.length === 0}
+                    onClick={() => onBatchDownloadPlaylist(activeVideos, true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.07] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Music2 className="h-3.5 w-3.5" />
+                    <span>Save Audio</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={activeVideos.length === 0}
+                    onClick={() => onPlayPlaylist(activeVideos)}
+                    className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                    style={{ backgroundColor: 'var(--at-accent)' }}
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Play Queue</span>
+                  </button>
+                </div>
               </div>
 
               {activeVideos.length === 0 ? (
@@ -228,7 +254,7 @@ export function PlaylistsView({
                     This playlist is currently empty
                   </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Click the + button on any video card in Discover or Search to add it here.
+                    Click the bookmark icon on any video card in Home or Search to save it here.
                   </p>
                 </div>
               ) : (

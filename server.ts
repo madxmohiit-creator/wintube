@@ -1580,6 +1580,116 @@ async function createServer() {
     }
   });
 
+  app.get('/api/sponsorblock', async (req, res) => {
+    const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+    if (!VIDEO_ID_REGEX.test(videoId)) {
+      res.status(400).json({ error: 'Invalid YouTube videoId format.', segments: [] });
+      return;
+    }
+
+    const allowedCategories = new Set(['sponsor', 'intro', 'outro', 'selfpromo', 'interaction']);
+    const rawCats = typeof req.query.categories === 'string' ? req.query.categories : 'sponsor,intro,outro,selfpromo,interaction';
+    const categories = rawCats
+      .split(',')
+      .map((c) => c.trim().toLowerCase())
+      .filter((c) => allowedCategories.has(c));
+
+    if (categories.length === 0) {
+      res.json({ segments: [] });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const encoded = encodeURIComponent(JSON.stringify(categories));
+      const sbRes = await fetch(
+        `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(videoId)}&categories=${encoded}`,
+        {
+          headers: { 'User-Agent': DESKTOP_UA },
+          signal: controller.signal,
+        }
+      );
+      if (!sbRes.ok) {
+        res.json({ segments: [] });
+        return;
+      }
+      const items = (await sbRes.json()) as Array<{
+        category?: string;
+        segment?: [number, number];
+      }>;
+      const segments = Array.isArray(items)
+        ? items
+            .filter(
+              (item) =>
+                Array.isArray(item.segment) &&
+                item.segment.length >= 2 &&
+                Number.isFinite(item.segment[0]) &&
+                Number.isFinite(item.segment[1]) &&
+                item.segment[1] > item.segment[0] + 0.8
+            )
+            .map((item) => ({
+              category: typeof item.category === 'string' ? item.category : 'sponsor',
+              startSecs: Number(item.segment![0]),
+              endSecs: Number(item.segment![1]),
+            }))
+            .sort((a, b) => a.startSecs - b.startSecs)
+        : [];
+      res.json({ segments });
+    } catch {
+      res.json({ segments: [] });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.get('/api/dearrow', async (req, res) => {
+    const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+    if (!VIDEO_ID_REGEX.test(videoId)) {
+      res.status(400).json({ error: 'Invalid YouTube videoId format.', title: null });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const daRes = await fetch(
+        `https://sponsor.ajay.app/api/branding?videoID=${encodeURIComponent(videoId)}`,
+        {
+          headers: { 'User-Agent': DESKTOP_UA },
+          signal: controller.signal,
+        }
+      );
+      if (!daRes.ok) {
+        res.json({ title: null });
+        return;
+      }
+      const data = (await daRes.json()) as {
+        titles?: Array<{ title?: string; votes?: number; locked?: boolean; original?: boolean }>;
+      };
+      let cleanTitle: string | null = null;
+      if (Array.isArray(data.titles)) {
+        for (const item of data.titles) {
+          const votes = typeof item.votes === 'number' ? item.votes : 0;
+          const locked = Boolean(item.locked);
+          const original = Boolean(item.original);
+          if (!original && (locked || votes >= 0) && typeof item.title === 'string') {
+            const cleaned = item.title.replace(/>/g, '').trim();
+            if (cleaned) {
+              cleanTitle = cleaned;
+              break;
+            }
+          }
+        }
+      }
+      res.json({ title: cleanTitle });
+    } catch {
+      res.json({ title: null });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

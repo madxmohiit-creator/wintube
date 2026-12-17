@@ -1,255 +1,955 @@
-import { Check, Database, RotateCcw, Sliders, Sparkles, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  Check,
+  Database,
+  Dock,
+  FolderOpen,
+  HardDriveDownload,
+  Monitor,
+  Palette,
+  Play,
+  RotateCcw,
+  Shield,
+  Sliders,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { THEME_PRESETS } from '../data/themes';
-import type { ThemeConfig } from '../types';
+import type { AppSettings, ThemeConfig } from '../types';
+
+type SettingsSection = 'playback' | 'appearance' | 'dock' | 'system' | 'privacy';
 
 interface SettingsViewProps {
   config: ThemeConfig;
   onChangeTheme: (next: ThemeConfig) => void;
-  ambientMode: boolean;
-  onToggleAmbientMode: () => void;
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  sleepTimerLabel: string;
+  onSetSleepTimer: (mins: number) => void;
   watchedCount: number;
+  subscriptionsCount: number;
+  onClearAllHistory: () => void;
   onResetAlgorithmCache: () => void;
   onClearMediaCache: () => void;
+  onExportBackup: () => void;
+  onImportBackup: (rawJson: string) => void;
+  onResetAllSettings: () => void;
+  onOpenShortcuts: () => void;
   statusMessage: string | null;
+}
+
+const SECTIONS: Array<{
+  id: SettingsSection;
+  label: string;
+  subtitle: string;
+  icon: typeof Play;
+}> = [
+  { id: 'playback', label: 'Playback & Player', subtitle: 'SponsorBlock, Resume, Captions', icon: Play },
+  { id: 'appearance', label: 'Appearance', subtitle: 'Themes, Mica & Acrylic glass', icon: Palette },
+  { id: 'dock', label: 'Floating Dock', subtitle: 'Length, thickness & presets', icon: Dock },
+  { id: 'system', label: 'System & Tray', subtitle: 'Tray minimize & media keys', icon: Monitor },
+  { id: 'privacy', label: 'Privacy & Data', subtitle: 'History, algorithm & cache', icon: Shield },
+];
+
+const EQ_PRESETS = ['Flat', 'Bass Boost', 'Vocal', 'Cinema', 'Night'];
+
+const DOWNLOAD_PRESETS = [
+  'C:\\Users\\You\\Videos\\WinTube',
+  'C:\\Users\\You\\Downloads\\WinTube',
+  'C:\\Users\\You\\Music\\WinTube',
+];
+
+function SettingToggleRow({
+  title,
+  description,
+  badge,
+  checked,
+  onToggle,
+}: {
+  title: string;
+  description: string;
+  badge?: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      onClick={onToggle}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onToggle();
+        }
+      }}
+      className="glass-panel flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl p-4 hover:bg-white/[0.06] transition-colors cursor-pointer"
+    >
+      <div className="space-y-1 min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-bold text-white">{title}</span>
+          {badge && (
+            <span
+              className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                checked ? 'text-white' : 'border-white/15 bg-white/10 text-slate-300'
+              }`}
+              style={
+                checked
+                  ? { backgroundColor: 'var(--at-accent-soft)', borderColor: 'var(--at-accent)' }
+                  : undefined
+              }
+            >
+              {badge}
+            </span>
+          )}
+        </div>
+        <p className="text-xs leading-relaxed text-slate-400">{description}</p>
+      </div>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        className={`relative inline-flex h-6 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+          checked ? 'border-white/25' : 'bg-white/10 border-white/15'
+        }`}
+        style={checked ? { backgroundColor: 'var(--at-accent)' } : undefined}
+      >
+        <span
+          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-7' : 'translate-x-1'
+          }`}
+        />
+      </button>
+    </div>
+  );
 }
 
 export function SettingsView({
   config,
   onChangeTheme,
-  ambientMode,
-  onToggleAmbientMode,
+  settings,
+  onUpdateSettings,
+  sleepTimerLabel,
+  onSetSleepTimer,
   watchedCount,
+  subscriptionsCount,
+  onClearAllHistory,
   onResetAlgorithmCache,
   onClearMediaCache,
+  onExportBackup,
+  onImportBackup,
+  onResetAllSettings,
+  onOpenShortcuts,
   statusMessage,
 }: SettingsViewProps) {
+  const [activeSection, setActiveSection] = useState<SettingsSection>('playback');
+  const [dirInput, setDirInput] = useState(settings.downloadDir);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSaveDownloadDir = () => {
+    const trimmed = dirInput.trim();
+    if (!trimmed) return;
+    onUpdateSettings({ downloadDir: trimmed });
+  };
+
   return (
-    <div className="space-y-6 pb-8 max-w-4xl">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="space-y-5 pb-10">
+      {/* Header matching native settings_view.slint */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-white">Settings</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Playback ambiance, recommendation algorithm cache, and appearance themes.
+          <p className="mt-1 text-xs sm:text-sm text-slate-400">
+            Customize playback, SponsorBlock, system tray, floating dock, and privacy controls.
           </p>
         </div>
 
-        {statusMessage && (
-          <div className="glass-panel rounded-xl px-3.5 py-1.5 text-xs font-medium text-emerald-300 border border-emerald-400/30">
-            {statusMessage}
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            onResetAllSettings();
+            setDirInput('C:\\Users\\You\\Videos\\WinTube');
+          }}
+          className="glass-panel inline-flex items-center gap-2 rounded-xl border border-white/20 px-4 py-2 text-xs font-semibold text-slate-100 hover:border-rose-500 hover:bg-rose-500/20 hover:text-white transition-colors cursor-pointer"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          <span>Reset All to Defaults</span>
+        </button>
       </div>
 
-      {/* Playback & Ambient Mode */}
-      <section className="glass-panel rounded-2xl p-6 space-y-4">
-        <div className="flex items-center gap-2 font-display text-sm font-semibold text-white">
-          <Sparkles className="h-4 w-4 text-slate-400" />
-          <span>Playback &amp; Visuals</span>
+      {statusMessage && (
+        <div
+          className="rounded-xl border px-4 py-2.5 text-xs font-semibold text-white"
+          style={{ backgroundColor: 'var(--at-accent-soft)', borderColor: 'var(--at-accent)' }}
+        >
+          {statusMessage}
         </div>
+      )}
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-white/[0.03] border border-white/10 p-4">
-          <div className="space-y-1">
-            <div className="text-sm font-semibold text-white">Ambient Mode</div>
-            <p className="text-xs text-slate-400">
-              Casts a soft, GPU-accelerated cinematic halo around the video player sampled from the active video.
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ambientMode}
-            onClick={onToggleAmbientMode}
-            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-              ambientMode
-                ? 'border-white/25'
-                : 'bg-white/10 border-white/15'
-            }`}
-            style={ambientMode ? { backgroundColor: 'var(--at-accent)' } : undefined}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                ambientMode ? 'translate-x-6' : 'translate-x-1'
-              }`}
-            />
-          </button>
-        </div>
-      </section>
-
-      {/* Algorithm & Cache Controls */}
-      <section className="glass-panel rounded-2xl p-6 space-y-4">
-        <div className="flex items-center gap-2 font-display text-sm font-semibold text-white">
-          <Database className="h-4 w-4 text-slate-400" />
-          <span>Algorithm &amp; Cache</span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="flex flex-col justify-between gap-4 rounded-xl bg-white/[0.03] border border-white/10 p-4">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-white">Reset Algorithm Cache</span>
-                <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                  {watchedCount} watched
-                </span>
-              </div>
-              <p className="text-xs leading-relaxed text-slate-400">
-                Clears local watch-history seeds and immediately resets Home recommendations back to YouTube&apos;s default feed.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onResetAlgorithmCache}
-              className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
-              style={{ backgroundColor: 'var(--at-accent)' }}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Suggestions to Default</span>
-            </button>
-          </div>
-
-          <div className="flex flex-col justify-between gap-4 rounded-xl bg-white/[0.03] border border-white/10 p-4">
-            <div className="space-y-1">
-              <div className="text-sm font-semibold text-white">Clear Media &amp; Feed Cache</div>
-              <p className="text-xs leading-relaxed text-slate-400">
-                Purges cached video metadata, thumbnails, and channel responses, then reloads fresh results from YouTube.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onClearMediaCache}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-semibold text-slate-100 hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clear Cached Metadata</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Themes & Appearance (Moved inside Settings) */}
-      <section className="space-y-4">
-        <div>
-          <h2 className="font-display text-base font-bold text-white">Themes &amp; Appearance</h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Customize dark glass accents, translucency, and Windows backdrop material.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {THEME_PRESETS.map((preset) => {
-            const selected = config.presetId === preset.id;
+      {/* Two-Pane Windows 11 Settings Layout */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[246px_minmax(0,1fr)] items-start">
+        {/* Left Category Rail */}
+        <nav className="glass-panel rounded-2xl p-2.5 space-y-1.5" aria-label="Settings sections">
+          {SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const active = activeSection === sec.id;
             return (
               <button
-                key={preset.id}
+                key={sec.id}
                 type="button"
-                onClick={() => onChangeTheme({ ...config, presetId: preset.id })}
-                className={`glass-panel flex items-start justify-between gap-4 rounded-2xl p-5 text-left transition-all cursor-pointer ${
-                  selected ? 'border-white/30 ring-1 ring-white/20' : 'hover:border-white/15'
-                }`}
-                style={selected ? { backgroundColor: preset.accentSoft } : undefined}
-              >
-                <div className="flex items-start gap-4">
-                  <div
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/15"
-                    style={{ backgroundColor: preset.bg }}
-                  >
-                    <span
-                      className="h-5 w-5 rounded-md"
-                      style={{ backgroundColor: preset.accent }}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="font-display text-sm font-semibold text-white">
-                      {preset.name}
-                    </div>
-                    <p className="text-xs leading-relaxed text-slate-300">{preset.subtitle}</p>
-                  </div>
-                </div>
-
-                {selected && (
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
-                    <Check className="h-3.5 w-3.5" />
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="glass-panel rounded-2xl p-6 space-y-5">
-          <div className="flex items-center gap-2 font-display text-sm font-semibold text-white">
-            <Sliders className="h-4 w-4 text-slate-400" />
-            <span>Glass &amp; Backdrop Tuning</span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-300">Surface Opacity</span>
-                <span className="font-mono tabular-nums text-white">
-                  {Math.round(config.glassOpacity * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.45}
-                max={0.92}
-                step={0.02}
-                value={config.glassOpacity}
-                onChange={(e) =>
-                  onChangeTheme({ ...config, glassOpacity: parseFloat(e.target.value) })
-                }
-                className="w-full accent-white cursor-pointer"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-300">Backdrop Blur</span>
-                <span className="font-mono tabular-nums text-white">{config.blurRadius}px</span>
-              </div>
-              <input
-                type="range"
-                min={8}
-                max={32}
-                step={2}
-                value={config.blurRadius}
-                onChange={(e) =>
-                  onChangeTheme({ ...config, blurRadius: parseInt(e.target.value, 10) })
-                }
-                className="w-full accent-white cursor-pointer"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 pt-1">
-            {(
-              [
-                ['mica', 'Mica'],
-                ['acrylic', 'Acrylic'],
-                ['solid', 'Solid'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => onChangeTheme({ ...config, vibrancyMode: mode })}
-                className={`rounded-xl py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                  config.vibrancyMode === mode
-                    ? 'text-white border border-white/20'
-                    : 'bg-white/5 text-slate-400 hover:text-white'
+                onClick={() => setActiveSection(sec.id)}
+                className={`relative flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'text-white'
+                    : 'border-transparent text-slate-300 hover:bg-white/[0.06] hover:text-white'
                 }`}
                 style={
-                  config.vibrancyMode === mode
-                    ? { backgroundColor: 'var(--at-accent)' }
+                  active
+                    ? { backgroundColor: 'var(--at-accent-soft)', borderColor: 'var(--at-accent)' }
                     : undefined
                 }
               >
-                {label}
+                {active && (
+                  <span
+                    className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-full"
+                    style={{ backgroundColor: 'var(--at-accent)' }}
+                  />
+                )}
+                <Icon
+                  className="h-4 w-4 shrink-0"
+                  style={active ? { color: 'var(--at-accent-text)' } : undefined}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold truncate">{sec.label}</div>
+                  <div className="text-[10px] text-slate-400 truncate">{sec.subtitle}</div>
+                </div>
               </button>
-            ))}
-          </div>
+            );
+          })}
+        </nav>
+
+        {/* Right Active Panel */}
+        <div className="space-y-4">
+          {activeSection === 'playback' && (
+            <section className="space-y-3">
+              <h2 className="font-display text-lg font-bold text-white">Playback &amp; Player</h2>
+
+              <SettingToggleRow
+                title="SponsorBlock Auto-Skip"
+                description="Automatically skips sponsored segments, intros, outros, and self-promotions using the public SponsorBlock API and shows color markers on the scrubber bar."
+                badge={settings.sponsorblockEnabled ? 'Active' : 'Off'}
+                checked={settings.sponsorblockEnabled}
+                onToggle={() =>
+                  onUpdateSettings({ sponsorblockEnabled: !settings.sponsorblockEnabled })
+                }
+              />
+
+              {settings.sponsorblockEnabled && (
+                <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+                  <div className="text-xs font-bold text-white">SponsorBlock Categories to Skip</div>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    {(
+                      [
+                        ['sbSponsor', 'Sponsor'],
+                        ['sbIntro', 'Intro'],
+                        ['sbOutro', 'Outro'],
+                        ['sbSelfpromo', 'Self-Promo'],
+                        ['sbInteraction', 'Interaction'],
+                      ] as const
+                    ).map(([key, label]) => {
+                      const on = settings[key];
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => onUpdateSettings({ [key]: !on })}
+                          className={`rounded-lg border py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                            on
+                              ? 'text-white'
+                              : 'border-white/10 bg-white/5 text-slate-400 hover:text-white'
+                          }`}
+                          style={
+                            on
+                              ? {
+                                  backgroundColor: 'var(--at-accent-soft)',
+                                  borderColor: 'var(--at-accent)',
+                                }
+                              : undefined
+                          }
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <SettingToggleRow
+                title="DeArrow Clean Titles"
+                description="Replaces sensational or clickbait YouTube video titles with clear, crowdsourced titles from the DeArrow community database."
+                badge={settings.dearrowEnabled ? 'On' : 'Off'}
+                checked={settings.dearrowEnabled}
+                onToggle={() => onUpdateSettings({ dearrowEnabled: !settings.dearrowEnabled })}
+              />
+
+              <div className="glass-panel rounded-2xl p-4 space-y-3">
+                <div>
+                  <div className="text-sm font-bold text-white">
+                    Audio Equalizer (Live 5-Band DSP)
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Switches audio EQ profile instantly without interrupting playback.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  {EQ_PRESETS.map((name, idx) => {
+                    const active = settings.eqPreset === idx;
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        onClick={() => onUpdateSettings({ eqPreset: idx })}
+                        className={`rounded-lg border py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'text-white'
+                            : 'border-white/10 bg-white/5 text-slate-300 hover:text-white'
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--at-accent)',
+                                borderColor: 'var(--at-accent)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <SettingToggleRow
+                title="Adaptive Loudness Normalization"
+                description="Automatically evens out volume differences between quiet podcasts and loud music videos with built-in soft-clipping protection."
+                badge={settings.loudnessNorm ? 'On' : 'Off'}
+                checked={settings.loudnessNorm}
+                onToggle={() => onUpdateSettings({ loudnessNorm: !settings.loudnessNorm })}
+              />
+
+              <div className="glass-panel rounded-2xl p-4 space-y-3">
+                <div>
+                  <div className="text-sm font-bold text-white">Sleep Timer</div>
+                  <p
+                    className="text-xs"
+                    style={sleepTimerLabel ? { color: 'var(--at-accent-text)' } : undefined}
+                  >
+                    {sleepTimerLabel
+                      ? `Active countdown: ${sleepTimerLabel}`
+                      : 'Automatically pauses playback after a chosen duration or at the end of the current video.'}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  {[
+                    { label: 'Off', mins: 0 },
+                    { label: '15 min', mins: 15 },
+                    { label: '30 min', mins: 30 },
+                    { label: '60 min', mins: 60 },
+                    { label: 'End of Video', mins: -1 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => onSetSleepTimer(opt.mins)}
+                      className="rounded-lg border border-white/10 bg-white/5 py-2 text-[11px] font-semibold text-white hover:bg-white/15 cursor-pointer"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <SettingToggleRow
+                title="Resume Where You Left Off"
+                description="Remembers your exact playback timestamp locally for every video and automatically resumes where you stopped."
+                badge={settings.resumePlayback ? 'Active' : 'Off'}
+                checked={settings.resumePlayback}
+                onToggle={() => onUpdateSettings({ resumePlayback: !settings.resumePlayback })}
+              />
+
+              <SettingToggleRow
+                title="Auto-Play Up Next"
+                description="Automatically plays the next queued or recommended video after a 5-second glass countdown when a video finishes."
+                checked={settings.autoplayUpNext}
+                onToggle={() => onUpdateSettings({ autoplayUpNext: !settings.autoplayUpNext })}
+              />
+
+              <SettingToggleRow
+                title="Ambient Mode"
+                description="Casts a soft, cinematic glow behind the player stage sampled from the active video."
+                checked={settings.ambientMode}
+                onToggle={() => onUpdateSettings({ ambientMode: !settings.ambientMode })}
+              />
+
+              <SettingToggleRow
+                title="Closed Captions / Subtitles (CC)"
+                description="Enables native subtitles above or inside the player when captions are available."
+                checked={settings.captionsEnabled}
+                onToggle={() => onUpdateSettings({ captionsEnabled: !settings.captionsEnabled })}
+              />
+
+              <div className="glass-panel flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl p-4">
+                <div>
+                  <div className="text-sm font-bold text-white">Subtitle Font Size</div>
+                  <p className="text-xs text-slate-400">
+                    Adjust the size of subtitle text overlay.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(
+                    [
+                      [14, 'Small'],
+                      [18, 'Medium'],
+                      [24, 'Large'],
+                    ] as const
+                  ).map(([sz, label]) => {
+                    const active = settings.captionFontSize === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => onUpdateSettings({ captionFontSize: sz })}
+                        className={`rounded-lg border px-4 py-2 text-xs font-semibold text-white cursor-pointer ${
+                          active ? '' : 'border-white/10 bg-white/5 hover:bg-white/15'
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: 'var(--at-accent)',
+                                borderColor: 'var(--at-accent)',
+                              }
+                            : undefined
+                        }
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'appearance' && (
+            <section className="space-y-4">
+              <h2 className="font-display text-lg font-bold text-white">Appearance &amp; Themes</h2>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {THEME_PRESETS.map((preset) => {
+                  const selected = config.presetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onChangeTheme({ ...config, presetId: preset.id })}
+                      className={`glass-panel flex items-start justify-between gap-4 rounded-2xl p-4 text-left transition-all cursor-pointer ${
+                        selected ? 'border-white/30 ring-1 ring-white/20' : 'hover:border-white/15'
+                      }`}
+                      style={selected ? { backgroundColor: preset.accentSoft } : undefined}
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <span
+                          className="h-8 w-8 shrink-0 rounded-full border border-white/20"
+                          style={{ backgroundColor: preset.accent }}
+                        />
+                        <div className="space-y-0.5">
+                          <div className="font-display text-sm font-bold text-white">
+                            {preset.name}
+                          </div>
+                          <p className="text-xs text-slate-300">{preset.subtitle}</p>
+                        </div>
+                      </div>
+
+                      {selected && (
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+                          <Check className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex items-center gap-2 text-sm font-bold text-white">
+                  <Sliders className="h-4 w-4 text-slate-400" />
+                  <span>Windows Desktop Glass Vibrancy</span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      ['mica', 'Windows 11 Mica'],
+                      ['acrylic', 'Acrylic Glass'],
+                      ['solid', 'Solid OLED'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onChangeTheme({ ...config, vibrancyMode: mode })}
+                      className={`rounded-xl border py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        config.vibrancyMode === mode
+                          ? 'text-white'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:text-white'
+                      }`}
+                      style={
+                        config.vibrancyMode === mode
+                          ? {
+                              backgroundColor: 'var(--at-accent-soft)',
+                              borderColor: 'var(--at-accent)',
+                            }
+                          : undefined
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 pt-2 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Surface Opacity</span>
+                      <span className="font-mono tabular-nums text-white">
+                        {Math.round(config.glassOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.45}
+                      max={0.92}
+                      step={0.02}
+                      value={config.glassOpacity}
+                      onChange={(e) =>
+                        onChangeTheme({ ...config, glassOpacity: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-white cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Backdrop Blur</span>
+                      <span className="font-mono tabular-nums text-white">
+                        {config.blurRadius}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={8}
+                      max={32}
+                      step={2}
+                      value={config.blurRadius}
+                      onChange={(e) =>
+                        onChangeTheme({ ...config, blurRadius: parseInt(e.target.value, 10) })
+                      }
+                      className="w-full accent-white cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'dock' && (
+            <section className="space-y-4">
+              <h2 className="font-display text-lg font-bold text-white">Floating Dock</h2>
+
+              <div className="glass-panel rounded-2xl p-5 space-y-5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">Quick Size Presets</div>
+                    <p className="text-xs text-slate-400">
+                      Resize the bottom navigation dock length and thickness in real time.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {(
+                      [
+                        ['Compact', 500, 48],
+                        ['Default', 632, 58],
+                        ['Wide', 800, 66],
+                      ] as const
+                    ).map(([label, w, h]) => {
+                      const active = settings.dockWidth === w && settings.dockHeight === h;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => onUpdateSettings({ dockWidth: w, dockHeight: h })}
+                          className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer ${
+                            active ? '' : 'border-white/10 bg-white/5 hover:bg-white/15'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: 'var(--at-accent-soft)',
+                                  borderColor: 'var(--at-accent)',
+                                }
+                              : undefined
+                          }
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Dock Width Slider */}
+                <div className="space-y-2 border-t border-white/10 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">Dock Length (Width)</div>
+                      <p className="text-[11px] text-slate-400">
+                        Controls how wide the floating dock spans horizontally (440 px – 960 px).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ dockWidth: Math.max(440, settings.dockWidth - 20) })
+                        }
+                        className="h-7 w-7 rounded-md border border-white/15 bg-white/10 text-sm font-bold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        −
+                      </button>
+                      <span
+                        className="min-w-[68px] rounded-md border px-2.5 py-1 text-center font-mono text-xs font-bold text-white"
+                        style={{
+                          backgroundColor: 'var(--at-accent-soft)',
+                          borderColor: 'var(--at-accent)',
+                        }}
+                      >
+                        {settings.dockWidth} px
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ dockWidth: Math.min(960, settings.dockWidth + 20) })
+                        }
+                        className="h-7 w-7 rounded-md border border-white/15 bg-white/10 text-sm font-bold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={440}
+                    max={960}
+                    step={20}
+                    value={settings.dockWidth}
+                    onChange={(e) => onUpdateSettings({ dockWidth: parseInt(e.target.value, 10) })}
+                    className="w-full accent-white cursor-pointer"
+                  />
+                </div>
+
+                {/* Dock Height Slider */}
+                <div className="space-y-2 border-t border-white/10 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">Dock Thickness (Height)</div>
+                      <p className="text-[11px] text-slate-400">
+                        Controls the vertical height and folded circle diameter (44 px – 84 px).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ dockHeight: Math.max(44, settings.dockHeight - 2) })
+                        }
+                        className="h-7 w-7 rounded-md border border-white/15 bg-white/10 text-sm font-bold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        −
+                      </button>
+                      <span
+                        className="min-w-[68px] rounded-md border px-2.5 py-1 text-center font-mono text-xs font-bold text-white"
+                        style={{
+                          backgroundColor: 'var(--at-accent-soft)',
+                          borderColor: 'var(--at-accent)',
+                        }}
+                      >
+                        {settings.dockHeight} px
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ dockHeight: Math.min(84, settings.dockHeight + 2) })
+                        }
+                        className="h-7 w-7 rounded-md border border-white/15 bg-white/10 text-sm font-bold text-white hover:bg-white/20 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={44}
+                    max={84}
+                    step={2}
+                    value={settings.dockHeight}
+                    onChange={(e) => onUpdateSettings({ dockHeight: parseInt(e.target.value, 10) })}
+                    className="w-full accent-white cursor-pointer"
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'system' && (
+            <section className="space-y-3">
+              <h2 className="font-display text-lg font-bold text-white">System &amp; Window</h2>
+
+              <SettingToggleRow
+                title="Minimize to System Tray"
+                description="When enabled, closing the native Windows app hides WinTube to the taskbar notification tray so audio continues playing in the background."
+                badge={settings.minimizeToTray ? 'On' : 'Off'}
+                checked={settings.minimizeToTray}
+                onToggle={() => onUpdateSettings({ minimizeToTray: !settings.minimizeToTray })}
+              />
+
+              <div className="glass-panel rounded-2xl p-4 space-y-3">
+                <div>
+                  <div className="text-sm font-bold text-white">Offline Download Folder</div>
+                  <p className="text-xs text-slate-400">
+                    Choose where WinTube saves downloaded MP4 videos and M4A audio files.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={dirInput}
+                    onChange={(e) => setDirInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveDownloadDir();
+                    }}
+                    placeholder="C:\Users\...\Videos\WinTube"
+                    className="glass-panel flex-1 min-w-[220px] rounded-xl px-3.5 py-2 font-mono text-xs text-white focus:border-white/30 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveDownloadDir}
+                    className="rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--at-accent)' }}
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveDownloadDir}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/15 cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    <span>Apply</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-[11px] text-slate-400">Quick presets:</span>
+                  {DOWNLOAD_PRESETS.map((preset) => {
+                    const label = preset.replace('C:\\Users\\You\\', '');
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setDirInput(preset);
+                          onUpdateSettings({ downloadDir: preset });
+                        }}
+                        className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[11px] font-semibold text-slate-200 hover:bg-white/15 cursor-pointer"
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="glass-panel rounded-2xl p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-white">
+                    Hardware Media Keys &amp; Shortcuts
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenShortcuts}
+                    className="rounded-lg border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+                  >
+                    View Shortcuts (?)
+                  </button>
+                </div>
+                <p className="text-xs leading-relaxed text-slate-400">
+                  Keyboard and headset media keys (Play/Pause, Next Track, Previous Track, Stop) work globally even while WinTube is in the background or minimized to the system tray.
+                </p>
+                <p className="font-mono text-[11px] leading-relaxed text-slate-400">
+                  In-app shortcuts: Ctrl+V (Open YouTube Link) · Space/K (Play/Pause) · J/L (-10s/+10s) · M (Mute) · C (Captions) · T (Theater) · F (Fullscreen) · P (PiP)
+                </p>
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'privacy' && (
+            <section className="space-y-3">
+              <h2 className="font-display text-lg font-bold text-white">Privacy &amp; Local Data</h2>
+
+              <SettingToggleRow
+                title="Watch & Search History"
+                description="Saves watched videos and recent searches locally so you can access the History tab and quick search chips. Nothing is uploaded to Google."
+                badge={settings.historyEnabled ? 'On' : 'Paused'}
+                checked={settings.historyEnabled}
+                onToggle={() => onUpdateSettings({ historyEnabled: !settings.historyEnabled })}
+              />
+
+              <div className="glass-panel rounded-2xl p-4 space-y-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      Clear Watch, Search &amp; Resume History
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Deletes {watchedCount} watched videos, all saved search chips, and saved resume timestamps. Keeps your {subscriptionsCount} local subscriptions and playlists.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearAllHistory}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-500 bg-rose-500/20 px-4 py-2 text-xs font-bold text-white hover:bg-rose-500 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Clear History</span>
+                  </button>
+                </div>
+
+                <div className="border-t border-white/10 pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">Reset Home Algorithm Feed</div>
+                    <p className="text-xs text-slate-400">
+                      Resets your personalized Home feed back to default YouTube discovery.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onResetAlgorithmCache}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Algorithm</span>
+                  </button>
+                </div>
+
+                <div className="border-t border-white/10 pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      Clear Metadata &amp; Stream Cache
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Purges cached video metadata and stream manifests and reloads fresh data.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearMediaCache}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
+                  >
+                    <Database className="h-3.5 w-3.5" />
+                    <span>Clear Media Cache</span>
+                  </button>
+                </div>
+
+                <div className="border-t border-white/10 pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      Backup &amp; Restore Library (JSON)
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Saves or restores all playlists, local subscriptions, watch history, resume timestamps, and settings to WinTube_Backup.json.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onExportBackup}
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--at-accent-soft)',
+                        borderColor: 'var(--at-accent)',
+                      }}
+                    >
+                      <HardDriveDownload className="h-3.5 w-3.5" />
+                      <span>Export JSON</span>
+                    </button>
+
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        void file.text().then((txt) => onImportBackup(txt));
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Restore JSON</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-white/10 pt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      Reset All Settings to Defaults
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      Restores theme, Windows glass, floating dock size, playback toggles (SponsorBlock On, Resume On, History On, Minimize to Tray Off), and subtitle size to default values.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetAllSettings();
+                      setDirInput('C:\\Users\\You\\Videos\\WinTube');
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-500 bg-rose-500/20 px-4 py-2 text-xs font-bold text-white hover:bg-rose-500 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset to Defaults</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
         </div>
-      </section>
+      </div>
     </div>
   );
 }

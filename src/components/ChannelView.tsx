@@ -1,22 +1,34 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Plus, RefreshCw, Tv } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, ListPlus, Plus, RefreshCw, Tv } from 'lucide-react';
 import type { ChannelProfile, VideoItem } from '../types';
 import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 interface ChannelViewProps {
   channelQuery: string;
+  isSubscribed: (channelKey: string) => boolean;
+  onToggleSubscribe: (channel: {
+    id: string;
+    name: string;
+    handle?: string;
+    subscribers?: string;
+    avatarUrl?: string;
+  }) => void;
   onBack: () => void;
   onPlayVideo: (video: VideoItem, queue: VideoItem[]) => void;
   onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
+  onAddToQueue: (video: VideoItem) => void;
 }
 
 export function ChannelView({
   channelQuery,
+  isSubscribed,
+  onToggleSubscribe,
   onBack,
   onPlayVideo,
   onDownloadVideo,
   onAddToPlaylist,
+  onAddToQueue,
 }: ChannelViewProps) {
   const [profile, setProfile] = useState<ChannelProfile | null>(null);
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -52,6 +64,9 @@ export function ChannelView({
       cancelled = true;
     };
   }, [channelQuery, reloadNonce]);
+
+  const channelKey = profile?.id || profile?.name || channelQuery;
+  const subscribed = isSubscribed(channelKey) || isSubscribed(profile?.name || channelQuery);
 
   return (
     <div className="space-y-6 pb-8">
@@ -99,36 +114,60 @@ export function ChannelView({
         </div>
 
         <div className="relative px-6 pb-6">
-          <div className="-mt-10 sm:-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end">
-            <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-full border-2 border-white/25 bg-slate-900 shadow-xl flex items-center justify-center">
-              {profile?.avatarUrl ? (
-                <img
-                  src={profile.avatarUrl}
-                  alt={profile.name}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <Tv className="h-8 w-8 text-slate-400" />
-              )}
-            </div>
-
-            <div className="min-w-0 flex-1 space-y-1 pt-1">
-              <h1 className="font-display text-2xl font-bold tracking-tight text-white truncate">
-                {profile?.name || channelQuery}
-              </h1>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
-                {profile?.handle && <span className="font-mono text-slate-200">{profile.handle}</span>}
-                {profile?.handle && profile?.subscribers && <span aria-hidden="true">·</span>}
-                {profile?.subscribers && <span>{profile.subscribers}</span>}
-                {videos.length > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums text-slate-400">{videos.length} uploads loaded</span>
-                  </>
+          <div className="-mt-10 sm:-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-end min-w-0">
+              <div className="h-20 w-20 sm:h-24 sm:w-24 shrink-0 overflow-hidden rounded-full border-2 border-white/25 bg-slate-900 shadow-xl flex items-center justify-center">
+                {profile?.avatarUrl ? (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.name}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Tv className="h-8 w-8 text-slate-400" />
                 )}
               </div>
+
+              <div className="min-w-0 flex-1 space-y-1 pt-1">
+                <h1 className="font-display text-2xl font-bold tracking-tight text-white truncate">
+                  {profile?.name || channelQuery}
+                </h1>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  {profile?.handle && <span className="font-mono text-slate-200">{profile.handle}</span>}
+                  {profile?.handle && profile?.subscribers && <span aria-hidden="true">·</span>}
+                  {profile?.subscribers && <span>{profile.subscribers}</span>}
+                  {videos.length > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums text-slate-400">{videos.length} uploads loaded</span>
+                    </>
+                  )}
+                </div>
+              </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onToggleSubscribe({
+                  id: profile?.id || '',
+                  name: profile?.name || channelQuery,
+                  handle: profile?.handle,
+                  subscribers: profile?.subscribers,
+                  avatarUrl: profile?.avatarUrl,
+                })
+              }
+              className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border px-5 py-2.5 text-xs font-bold text-white transition-all cursor-pointer ${
+                subscribed
+                  ? 'border-white/25 bg-white/10 hover:bg-white/15'
+                  : 'border-transparent hover:brightness-110'
+              }`}
+              style={!subscribed ? { backgroundColor: 'var(--at-accent)' } : undefined}
+            >
+              {subscribed ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              <span>{subscribed ? 'Subscribed' : 'Subscribe'}</span>
+            </button>
           </div>
 
           {profile?.description && (
@@ -145,7 +184,7 @@ export function ChannelView({
 
       {/* Channel Uploads Grid */}
       {loading && videos.length === 0 ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="glass-panel overflow-hidden rounded-2xl animate-pulse">
               <div className="aspect-video bg-white/5" />
@@ -162,7 +201,7 @@ export function ChannelView({
           <p className="mt-1 text-xs text-slate-400">Try refreshing to reload channel videos.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {videos.map((video) => (
             <article
               key={video.id}
@@ -191,7 +230,7 @@ export function ChannelView({
                 <button
                   type="button"
                   onClick={() => onPlayVideo(video, videos)}
-                  className="block text-left font-display text-sm font-semibold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
+                  className="block text-left font-display text-sm font-bold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
                 >
                   {video.title}
                 </button>
@@ -203,19 +242,28 @@ export function ChannelView({
                     {video.publishedText && <span>{video.publishedText}</span>}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(video)}
+                      className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                      title="Add to Queue"
+                    >
+                      <ListPlus className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onAddToPlaylist(video)}
-                      className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                      title="Add to playlist"
+                      className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                      title="Save to Playlist"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Bookmark className="h-3.5 w-3.5" />
                     </button>
                     <HoldSlideDownloadButton
                       video={video}
                       onSelectQuality={onDownloadVideo}
-                      className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                      title="Download · Hold for quality"
+                      className="border border-white/10 bg-white/[0.07] text-slate-200 hover:text-white"
                     />
                   </div>
                 </div>

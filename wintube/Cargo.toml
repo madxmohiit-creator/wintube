@@ -52,9 +52,3 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 
 [build-dependencies]
 slint-build = "1.19.1"
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-strip = "symbols"

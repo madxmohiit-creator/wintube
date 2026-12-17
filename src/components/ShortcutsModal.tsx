@@ -5,14 +5,17 @@ interface ShortcutsModalProps {
 }
 
 const SHORTCUTS = [
+  { keys: 'Ctrl + V', action: 'Open YouTube URL or Video ID from clipboard' },
   { keys: 'Space / K', action: 'Play or pause video' },
   { keys: 'J / L', action: 'Seek backward or forward 10 seconds' },
   { keys: 'M', action: 'Mute or unmute audio' },
-  { keys: 'P', action: 'Toggle Picture-in-Picture' },
-  { keys: '/', action: 'Focus Search' },
+  { keys: 'C', action: 'Toggle closed captions' },
+  { keys: 'T', action: 'Toggle Theater Mode' },
+  { keys: 'F', action: 'Toggle Fullscreen' },
+  { keys: 'P', action: 'Pop out Picture-in-Picture (PiP)' },
   { keys: '1 – 5', action: 'Switch Home, Search, Playlists, Downloads, Settings' },
-  { keys: 'Esc', action: 'Close player or modal' },
-  { keys: '?', action: 'Show or hide shortcuts' },
+  { keys: 'Esc', action: 'Exit fullscreen, close player, or dismiss modal' },
+  { keys: '?', action: 'Show or hide keyboard shortcuts' },
 ];
 
 export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
@@ -39,9 +42,9 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
 
         <div className="divide-y divide-white/5">
           {SHORTCUTS.map((s) => (
-            <div key={s.keys} className="flex items-center justify-between py-2.5 text-xs">
+            <div key={s.keys} className="flex items-center justify-between gap-4 py-2.5 text-xs">
               <span className="text-slate-300">{s.action}</span>
-              <kbd className="rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-white">
+              <kbd className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-white">
                 {s.keys}
               </kbd>
             </div>

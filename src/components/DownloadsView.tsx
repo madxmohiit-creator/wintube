@@ -5,27 +5,34 @@ import {
   HardDrive,
   Pause,
   Play,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import type { DownloadTask, VideoItem } from '../types';
 
 interface DownloadsViewProps {
   downloads: DownloadTask[];
+  downloadDir: string;
   onTogglePause: (id: string) => void;
+  onRetry: (id: string) => void;
   onRemove: (id: string) => void;
   onPlayOffline: (video: VideoItem) => void;
 }
 
 export function DownloadsView({
   downloads,
+  downloadDir,
   onTogglePause,
+  onRetry,
   onRemove,
   onPlayOffline,
 }: DownloadsViewProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'completed'>('all');
 
   const filtered = downloads.filter((d) => {
-    if (filter === 'active') return d.status === 'downloading' || d.status === 'paused' || d.status === 'queued';
+    if (filter === 'active') {
+      return d.status === 'downloading' || d.status === 'paused' || d.status === 'queued' || d.status === 'failed';
+    }
     if (filter === 'completed') return d.status === 'completed';
     return true;
   });
@@ -40,10 +47,10 @@ export function DownloadsView({
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-white">
-            Download Manager &amp; Offline Archive
+            Download Manager &amp; Offline Library
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Multi-stream chunked InnerTube downloader with instant offline playback readiness.
+          <p className="mt-1 font-mono text-[11px] text-slate-400">
+            Save location: {downloadDir}
           </p>
         </div>
 
@@ -82,10 +89,10 @@ export function DownloadsView({
         <div className="glass-panel flex flex-col items-center justify-center rounded-2xl px-6 py-16 text-center">
           <Download className="h-8 w-8 text-slate-500" />
           <h2 className="mt-3 font-display text-lg font-semibold text-white">
-            No downloads in this queue
+            No downloads queued yet
           </h2>
           <p className="mt-1 max-w-md text-sm text-slate-400">
-            Click Save Offline or the download icon on any video card to enqueue high-bitrate MP4 or Opus files.
+            Click or hold Download on any video card to save it for offline viewing.
           </p>
         </div>
       ) : (
@@ -93,11 +100,9 @@ export function DownloadsView({
           {filtered.map((task) => {
             const isDone = task.status === 'completed';
             const isPaused = task.status === 'paused';
+            const isFailed = task.status === 'failed';
             return (
-              <div
-                key={task.id}
-                className="glass-panel rounded-2xl p-4 sm:p-5 space-y-3.5"
-              >
+              <div key={task.id} className="glass-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-4 min-w-0">
                     <img
@@ -120,7 +125,7 @@ export function DownloadsView({
                         <span className="font-mono tabular-nums">
                           {task.downloadedMb.toFixed(1)} / {task.totalMb.toFixed(1)} MB
                         </span>
-                        {!isDone && !isPaused && (
+                        {!isDone && !isPaused && !isFailed && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums text-emerald-400">
@@ -144,7 +149,17 @@ export function DownloadsView({
                         style={{ backgroundColor: 'var(--at-accent)' }}
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
-                        <span>Play Video</span>
+                        <span>Play Offline</span>
+                      </button>
+                    ) : isFailed ? (
+                      <button
+                        type="button"
+                        onClick={() => onRetry(task.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                        style={{ backgroundColor: 'var(--at-accent-soft)', borderColor: 'var(--at-accent)' }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Retry</span>
                       </button>
                     ) : (
                       <button
@@ -185,9 +200,11 @@ export function DownloadsView({
                       {isDone && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
                       {isDone
                         ? 'Completed — Ready for offline playback'
-                        : isPaused
-                          ? 'Paused — Byte range checkpoint saved'
-                          : 'Downloading adaptive InnerTube chunks...'}
+                        : isFailed
+                          ? 'Download interrupted — click Retry'
+                          : isPaused
+                            ? 'Paused — Byte range checkpoint saved'
+                            : 'Downloading adaptive InnerTube chunks...'}
                     </span>
                     <span className="font-mono tabular-nums text-slate-300">
                       {Math.round(task.progress)}%
@@ -198,7 +215,11 @@ export function DownloadsView({
                       className="h-full rounded-full transition-[width] duration-200"
                       style={{
                         width: `${task.progress}%`,
-                        backgroundColor: isDone ? '#10b981' : 'var(--at-accent)',
+                        backgroundColor: isDone
+                          ? '#10b981'
+                          : isFailed
+                            ? '#ef4444'
+                            : 'var(--at-accent)',
                       }}
                     />
                   </div>

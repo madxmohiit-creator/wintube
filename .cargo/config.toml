@@ -1,0 +1,12 @@
+# Cargo build-time optimizations (compatible with MSVC & GNU Windows toolchains)
+
+[build]
+# Start compiling downstream crates as soon as dependency metadata is emitted
+pipelining = true
+
+[registries.crates-io]
+# Sparse index fetches only metadata for requested crates instead of cloning the full index
+protocol = "sparse"
+
+[net]
+git-fetch-with-cli = true

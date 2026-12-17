@@ -1,20 +1,14 @@
 import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import {
-  Download,
-  Home,
-  Keyboard,
-  ListVideo,
-  Search,
-  Settings,
-} from 'lucide-react';
+import { Download, Home, ListVideo, Search, Settings } from 'lucide-react';
 import type { AppView } from '../types';
 
 interface FloatingDockProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   activeDownloadCount: number;
-  onOpenShortcuts: () => void;
+  dockWidth: number;
+  dockHeight: number;
   folded: boolean;
   onUnfold: () => void;
 }
@@ -36,13 +30,21 @@ export function FloatingDock({
   activeView,
   onSelectView,
   activeDownloadCount,
-  onOpenShortcuts,
+  dockWidth,
+  dockHeight,
   folded,
   onUnfold,
 }: FloatingDockProps) {
   const activeItem = DOCK_ITEMS.find((item) => item.id === activeView) ?? DOCK_ITEMS[0];
   const FoldedIcon = activeItem.icon;
   const foldedLabel = activeItem.label;
+
+  const clampedWidth = Math.max(440, Math.min(960, dockWidth));
+  const clampedHeight = Math.max(44, Math.min(84, dockHeight));
+  const iconPx = Math.max(14, Math.min(20, Math.round(clampedHeight * 0.28)));
+  const foldedIconPx = Math.max(18, Math.min(28, Math.round(clampedHeight * 0.38)));
+  const labelTextClass =
+    clampedWidth < 520 ? 'text-[11px]' : clampedWidth >= 780 ? 'text-sm' : 'text-[13px]';
 
   // Telegram X / iOS Liquid-Glass Hold -> Slide -> Release across dock tabs (both folded & expanded)
   const navRef = useRef<HTMLElement>(null);
@@ -116,12 +118,14 @@ export function FloatingDock({
           didSlideRef.current = false;
           setSlidePreviewId(null);
         }}
-        className={`glass-dock flex items-center overflow-hidden touch-none select-none ${
-          folded
-            ? 'h-14 w-14 justify-center rounded-full p-0'
-            : 'gap-1 rounded-[26px] px-2 py-1.5'
-        }`}
-        style={folded ? { borderColor: 'var(--at-accent)' } : undefined}
+        className="glass-dock flex items-center overflow-hidden touch-none select-none"
+        style={{
+          width: folded ? `${clampedHeight}px` : `min(${clampedWidth}px, 95vw)`,
+          height: `${clampedHeight}px`,
+          borderRadius: `${clampedHeight / 2}px`,
+          padding: folded ? 0 : '7px 8px',
+          borderColor: folded ? 'var(--at-accent)' : undefined,
+        }}
       >
         <AnimatePresence mode="wait" initial={false}>
           {folded ? (
@@ -141,32 +145,31 @@ export function FloatingDock({
                 try {
                   navRef.current?.setPointerCapture(e.pointerId);
                 } catch {
-                  // ignore synthetic events
+                  // ignore
                 }
                 onUnfold();
               }}
               onClick={() => {
                 if (!startedFromFoldedRef.current) onUnfold();
               }}
-              className="flex h-14 w-14 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              className="flex h-full w-full items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
               title={`${foldedLabel} — hold & slide to switch tab, or tap to expand`}
               aria-label={`Hold and slide to navigate (${foldedLabel})`}
             >
               <FoldedIcon
-                className="h-5 w-5"
-                style={{ color: 'var(--at-accent-text)' }}
+                style={{ width: foldedIconPx, height: foldedIconPx, color: 'var(--at-accent-text)' }}
               />
             </motion.button>
           ) : (
             <motion.div
               key="expanded-dock"
-              initial={{ opacity: 0, scale: 0.94 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.94 }}
+              exit={{ opacity: 0, scale: 0.96 }}
               transition={{ duration: 0.16 }}
-              className="flex items-center gap-1 select-none"
+              className="flex h-full w-full items-center select-none"
             >
-              {/* Slide-to-Select Interactive Tab Strip */}
+              {/* 5 Equal-Width Slide-to-Select Interactive Tab Slots */}
               <div
                 ref={tabsTrackRef}
                 onPointerDown={(e) => {
@@ -209,13 +212,22 @@ export function FloatingDock({
                   didSlideRef.current = false;
                   setSlidePreviewId(null);
                 }}
-                className="flex items-center gap-1 touch-none"
-                title="Hold & slide across tabs to switch views"
+                className="grid h-full w-full grid-cols-5 items-center touch-none"
+                title="Tap or hold & slide across tabs"
               >
                 {DOCK_ITEMS.map((item, idx) => {
                   const Icon = item.icon;
                   const isActive = highlightedView === item.id;
                   const isSlidingHere = slidePreviewId === item.id;
+                  const dlLabel =
+                    activeDownloadCount > 0
+                      ? clampedWidth < 520
+                        ? `DL (${activeDownloadCount})`
+                        : `Downloads (${activeDownloadCount})`
+                      : clampedWidth < 480
+                        ? 'DL'
+                        : 'Downloads';
+
                   return (
                     <button
                       key={item.id}
@@ -231,51 +243,41 @@ export function FloatingDock({
                         }
                         onSelectView(item.id);
                       }}
-                      className={`relative flex items-center gap-2 rounded-[20px] px-3.5 py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
-                        isActive ? 'text-white' : 'text-slate-400 hover:text-slate-100'
+                      className={`relative flex h-full w-full items-center justify-center gap-1.5 rounded-full px-2 font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${labelTextClass} ${
+                        isActive ? 'text-white font-semibold' : 'text-slate-400 hover:text-slate-100'
                       }`}
                       title={`${item.label} (${item.shortcut}) — hold & slide across dock`}
                     >
                       {isActive && (
                         <motion.span
                           layoutId="wintube-dock-pill"
-                          animate={{ scale: isSlidingHere ? 1.07 : 1 }}
+                          animate={{ scale: isSlidingHere ? 1.04 : 1 }}
                           transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                          className="absolute inset-0 -z-10 rounded-[20px] border border-white/20"
+                          className="absolute inset-0 -z-10 rounded-full border"
                           style={{
                             backgroundColor: 'var(--at-accent-soft)',
+                            borderColor: isSlidingHere ? 'rgba(255,255,255,0.45)' : 'var(--at-accent)',
                             boxShadow: isSlidingHere
                               ? '0 4px 18px -2px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28)'
-                              : 'inset 0 1px 0 rgba(255,255,255,0.18)',
+                              : 'inset 0 1px 0 rgba(255,255,255,0.14)',
                           }}
                         />
                       )}
                       <Icon
-                        className="h-4 w-4 shrink-0"
-                        style={isActive ? { color: 'var(--at-accent-text)' } : undefined}
+                        className="shrink-0"
+                        style={{
+                          width: iconPx,
+                          height: iconPx,
+                          color: isActive ? 'var(--at-accent-text)' : undefined,
+                        }}
                       />
-                      <span className="hidden sm:inline">{item.label}</span>
-                      {item.id === 'downloads' && activeDownloadCount > 0 && (
-                        <span className="font-mono text-[11px] tabular-nums text-white/90">
-                          ({activeDownloadCount})
-                        </span>
-                      )}
+                      <span className="hidden sm:inline truncate">
+                        {item.id === 'downloads' ? dlLabel : item.label}
+                      </span>
                     </button>
                   );
                 })}
               </div>
-
-              <div className="mx-1 h-5 w-px bg-white/10 shrink-0" aria-hidden="true" />
-
-              <button
-                type="button"
-                onClick={onOpenShortcuts}
-                className="hidden sm:flex items-center justify-center rounded-[20px] p-2 text-slate-400 hover:text-white hover:bg-white/5 transition-colors duration-150 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-                title="Keyboard shortcuts (?)"
-                aria-label="Keyboard shortcuts"
-              >
-                <Keyboard className="h-4 w-4" />
-              </button>
             </motion.div>
           )}
         </AnimatePresence>

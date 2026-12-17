@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
+  Clipboard,
   Clock,
   Film,
-  Plus,
+  ListPlus,
   Search,
   Sparkles,
   UserRound,
+  X,
 } from 'lucide-react';
 import type { SearchChannelItem, SearchFilter, VideoItem } from '../types';
 import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
@@ -14,9 +17,14 @@ interface SearchViewProps {
   initialQuery: string;
   offlineMode: boolean;
   offlineVideos: VideoItem[];
+  searchHistory: string[];
+  onRecordSearch: (query: string) => void;
+  onRemoveSearchHistory: (query: string) => void;
+  onPasteLink: () => void;
   onPlayVideo: (video: VideoItem) => void;
   onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
+  onAddToQueue: (video: VideoItem) => void;
   onOpenChannel: (channelName: string) => void;
 }
 
@@ -31,9 +39,14 @@ export function SearchView({
   initialQuery,
   offlineMode,
   offlineVideos,
+  searchHistory,
+  onRecordSearch,
+  onRemoveSearchHistory,
+  onPasteLink,
   onPlayVideo,
   onDownloadVideo,
   onAddToPlaylist,
+  onAddToQueue,
   onOpenChannel,
 }: SearchViewProps) {
   const [query, setQuery] = useState(initialQuery);
@@ -56,6 +69,7 @@ export function SearchView({
     }
 
     setSearched(true);
+    onRecordSearch(trimmed);
 
     if (offlineMode) {
       const lower = trimmed.toLowerCase();
@@ -119,36 +133,51 @@ export function SearchView({
   const hasAnyResults = filter === 'channels' ? channelResults.length > 0 : results.length > 0;
 
   return (
-    <div className="space-y-5 pb-8">
+    <div className="space-y-4 pb-8">
       <div className="space-y-3">
-        <form onSubmit={handleSubmit} className="relative max-w-2xl">
-          <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              offlineMode
-                ? 'Search offline downloads...'
-                : filter === 'channels'
-                  ? 'Search YouTube channels...'
-                  : filter === 'shorts'
-                    ? 'Search YouTube Shorts...'
-                    : 'Search YouTube...'
-            }
-            className="glass-panel w-full rounded-2xl py-3 pl-11 pr-24 text-sm text-white placeholder:text-slate-400 focus:border-white/30 focus:outline-none"
-          />
+        <form onSubmit={handleSubmit} className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={
+                offlineMode
+                  ? 'Search offline downloads...'
+                  : filter === 'channels'
+                    ? 'Search YouTube channels...'
+                    : filter === 'shorts'
+                      ? 'Search YouTube Shorts...'
+                      : 'Search YouTube directly...'
+              }
+              className="glass-panel w-full rounded-xl py-2.5 pl-11 pr-4 text-sm text-white placeholder:text-slate-400 focus:border-white/30 focus:outline-none"
+            />
+          </div>
+
+          {!offlineMode && (
+            <button
+              type="button"
+              onClick={onPasteLink}
+              className="glass-panel inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-100 hover:bg-white/10 transition-colors cursor-pointer"
+              title="Paste YouTube URL or Video ID (Ctrl+V)"
+            >
+              <Clipboard className="h-3.5 w-3.5" />
+              <span>Paste Link</span>
+            </button>
+          )}
+
           <button
             type="submit"
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl px-4 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 cursor-pointer"
+            className="rounded-xl px-5 py-2.5 text-xs font-bold text-white transition-opacity hover:opacity-90 cursor-pointer"
             style={{ backgroundColor: 'var(--at-accent)' }}
           >
             Search
           </button>
         </form>
 
-        {/* Real YouTube Search Filters */}
+        {/* Real YouTube Search Filter Tabs */}
         {!offlineMode && (
           <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Search filters">
             {SEARCH_FILTERS.map((item) => {
@@ -166,17 +195,45 @@ export function SearchView({
                       ? 'text-white shadow-sm'
                       : 'glass-panel text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--at-accent)' }
-                      : undefined
-                  }
+                  style={active ? { backgroundColor: 'var(--at-accent)' } : undefined}
                 >
                   <Icon className="h-3.5 w-3.5" />
                   <span>{item.label}</span>
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* Recent Local Search History Chips */}
+        {!offlineMode && searchHistory.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-400">Recent:</span>
+            {searchHistory.map((hq) => (
+              <div
+                key={hq}
+                className="glass-panel inline-flex items-center gap-1 rounded-full pl-3 pr-1.5 py-1 text-[11px] text-slate-200 hover:border-white/25"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery(hq);
+                    void runSearch(hq, filter);
+                  }}
+                  className="max-w-[160px] truncate hover:text-white cursor-pointer"
+                >
+                  {hq}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveSearchHistory(hq)}
+                  className="rounded-full p-0.5 text-slate-400 hover:bg-rose-500/30 hover:text-white cursor-pointer"
+                  aria-label={`Remove search "${hq}"`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -188,7 +245,7 @@ export function SearchView({
       {loading ? (
         filter === 'channels' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {Array.from({ length: 9 }).map((_, idx) => (
+            {Array.from({ length: 6 }).map((_, idx) => (
               <div key={idx} className="glass-panel flex items-center gap-4 rounded-2xl p-4 animate-pulse">
                 <div className="h-14 w-14 rounded-full bg-white/10 shrink-0" />
                 <div className="flex-1 space-y-2">
@@ -200,7 +257,7 @@ export function SearchView({
           </div>
         ) : filter === 'shorts' ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4">
-            {Array.from({ length: 12 }).map((_, idx) => (
+            {Array.from({ length: 10 }).map((_, idx) => (
               <div key={idx} className="glass-panel overflow-hidden rounded-2xl animate-pulse">
                 <div className="aspect-[9/16] bg-white/5" />
                 <div className="space-y-2 p-3">
@@ -211,7 +268,7 @@ export function SearchView({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
             {Array.from({ length: 12 }).map((_, idx) => (
               <div key={idx} className="glass-panel overflow-hidden rounded-2xl animate-pulse">
                 <div className="aspect-video bg-white/5" />
@@ -224,15 +281,29 @@ export function SearchView({
           </div>
         )
       ) : !hasAnyResults ? (
-        <div className="glass-panel flex flex-col items-center justify-center rounded-2xl px-6 py-20 text-center">
-          <p className="font-display text-base font-semibold text-white">
-            {searched ? 'No results found' : 'Search YouTube directly'}
+        <div className="glass-panel flex flex-col items-center justify-center rounded-2xl px-6 py-16 text-center space-y-4">
+          <p className="font-display text-sm font-semibold text-slate-200">
+            {searched ? 'No results found' : 'Search any YouTube video, channel, or Short above — or pick a topic:'}
           </p>
-          <p className="mt-1 text-xs text-slate-400">
-            {searched
-              ? 'Try another keyword or switch filters above.'
-              : 'Choose Most Relevant, Latest First, Channels, or Shorts above.'}
-          </p>
+          {!searched && !offlineMode && (
+            <div className="flex flex-wrap justify-center gap-2">
+              {['Rust Programming', 'Lofi Beats', '4K HDR Nature', 'Gaming Highlights', 'Tech Reviews'].map(
+                (chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setQuery(chip);
+                      void runSearch(chip, filter);
+                    }}
+                    className="glass-panel rounded-full px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
+                  >
+                    {chip}
+                  </button>
+                )
+              )}
+            </div>
+          )}
         </div>
       ) : filter === 'channels' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -249,11 +320,11 @@ export function SearchView({
                   alt={ch.name}
                   referrerPolicy="no-referrer"
                   loading="lazy"
-                  className="h-16 w-16 rounded-full object-cover bg-slate-900 border border-white/15 shrink-0"
+                  className="h-14 w-14 rounded-full object-cover bg-slate-900 border border-white/15 shrink-0"
                 />
               ) : (
-                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-white/10 text-slate-300 shrink-0">
-                  <UserRound className="h-7 w-7" />
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-white/10 text-slate-300 shrink-0">
+                  <UserRound className="h-6 w-6" />
                 </div>
               )}
 
@@ -314,7 +385,7 @@ export function SearchView({
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {results.map((video) => (
             <article
               key={video.id}
@@ -330,10 +401,10 @@ export function SearchView({
                   alt={video.title}
                   referrerPolicy="no-referrer"
                   loading="lazy"
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                 />
                 {video.duration && (
-                  <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
+                  <span className="absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
                     {video.duration}
                   </span>
                 )}
@@ -343,7 +414,7 @@ export function SearchView({
                 <button
                   type="button"
                   onClick={() => onPlayVideo(video)}
-                  className="block text-left font-display text-sm font-semibold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
+                  className="block text-left font-display text-sm font-bold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
                 >
                   {video.title}
                 </button>
@@ -366,27 +437,30 @@ export function SearchView({
                         <span className="tabular-nums">{video.views}</span>
                       </>
                     )}
-                    {video.publishedText && (
-                      <>
-                        <span aria-hidden="true"> · </span>
-                        <span>{video.publishedText}</span>
-                      </>
-                    )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onAddToQueue(video)}
+                      className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                      title="Add to Queue"
+                    >
+                      <ListPlus className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onAddToPlaylist(video)}
-                      className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                      title="Add to playlist"
+                      className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                      title="Save to Playlist"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Bookmark className="h-3.5 w-3.5" />
                     </button>
                     <HoldSlideDownloadButton
                       video={video}
                       onSelectQuality={onDownloadVideo}
-                      className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                      title="Download · Hold for quality"
+                      className="border border-white/10 bg-white/[0.07] text-slate-200 hover:text-white"
                     />
                   </div>
                 </div>

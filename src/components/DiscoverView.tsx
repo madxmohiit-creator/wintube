@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, RefreshCw, Search, Trash2, WifiOff } from 'lucide-react';
+import { Bookmark, Clipboard, ListPlus, RefreshCw, Search, WifiOff } from 'lucide-react';
 import type { VideoItem } from '../types';
 import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
@@ -8,22 +8,23 @@ interface DiscoverViewProps {
   loading: boolean;
   error: string | null;
   topic: string;
-  isPersonalized: boolean;
-  watchedCount: number;
   offlineVideos: VideoItem[];
   offlineMode: boolean;
   onSelectTopic: (topic: string) => void;
   onRefresh: () => void;
-  onClearHistory: () => void;
   onPlayVideo: (video: VideoItem) => void;
   onDownloadVideo: (video: VideoItem, quality: string) => void;
   onAddToPlaylist: (video: VideoItem) => void;
+  onAddToQueue: (video: VideoItem) => void;
+  onPasteLink: () => void;
   onQuickSearch: (query: string) => void;
   onOpenChannel: (channelName: string) => void;
 }
 
 const TOPICS = [
   { id: 'for-you', label: 'For You' },
+  { id: 'subscriptions', label: 'Subscriptions' },
+  { id: 'history', label: 'History' },
   { id: 'music', label: 'Music' },
   { id: 'gaming', label: 'Gaming' },
   { id: 'technology', label: 'Technology' },
@@ -36,16 +37,15 @@ export function DiscoverView({
   loading,
   error,
   topic,
-  isPersonalized,
-  watchedCount,
   offlineVideos,
   offlineMode,
   onSelectTopic,
   onRefresh,
-  onClearHistory,
   onPlayVideo,
   onDownloadVideo,
   onAddToPlaylist,
+  onAddToQueue,
+  onPasteLink,
   onQuickSearch,
   onOpenChannel,
 }: DiscoverViewProps) {
@@ -60,43 +60,42 @@ export function DiscoverView({
     }
   };
 
+  const emptyMessage = offlineMode
+    ? 'No offline videos saved yet'
+    : topic === 'subscriptions'
+      ? 'No local subscriptions yet. Click + Subscribe on any channel or video to build your private feed.'
+      : topic === 'history'
+        ? 'Your local watch history is empty. Watch any video to see it here.'
+        : error || 'Unable to load feed. Check your connection or click Retry Feed.';
+
   return (
-    <div className="space-y-5 pb-8">
-      {/* Compact Feed Controls & Search */}
+    <div className="space-y-4 pb-8">
+      {/* Unified Home Bar matching native app.slint */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-1.5 overflow-x-auto rail-scroll pb-1 lg:pb-0">
           {!offlineMode ? (
-            <>
-              {TOPICS.map((t) => {
-                const active = topic === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => onSelectTopic(t.id)}
-                    className={`rounded-xl px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'text-white'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
-                    style={active ? { backgroundColor: 'var(--at-accent)' } : undefined}
-                  >
-                    {t.label}
-                  </button>
-                );
-              })}
-              {isPersonalized && watchedCount > 0 && (
+            TOPICS.map((t) => {
+              const active = topic === t.id;
+              return (
                 <button
+                  key={t.id}
                   type="button"
-                  onClick={onClearHistory}
-                  className="ml-1 inline-flex items-center gap-1.5 rounded-xl bg-white/5 px-3 py-1.5 text-[11px] text-slate-400 hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Reset personalized watch-history recommendations"
+                  onClick={() => onSelectTopic(t.id)}
+                  className={`rounded-[10px] border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-white'
+                      : 'glass-panel text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--at-accent)', borderColor: 'var(--at-accent)' }
+                      : undefined
+                  }
                 >
-                  <Trash2 className="h-3 w-3" />
-                  Reset Feed
+                  {t.label}
                 </button>
-              )}
-            </>
+              );
+            })
           ) : (
             <span className="inline-flex items-center gap-2 text-xs font-medium text-amber-300">
               <WifiOff className="h-4 w-4" />
@@ -106,34 +105,46 @@ export function DiscoverView({
         </div>
 
         <div className="flex items-center gap-2">
-          <form onSubmit={handleSubmit} className="relative flex-1 sm:w-80">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <form onSubmit={handleSubmit} className="relative flex-1 sm:w-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Search YouTube..."
-              className="glass-panel w-full rounded-xl py-2 pl-10 pr-4 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none"
+              className="glass-panel w-full rounded-[10px] py-2 pl-8 pr-3 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none"
             />
           </form>
 
           {!offlineMode && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="glass-panel rounded-xl p-2 text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-              title="Refresh recommendations"
-              aria-label="Refresh recommendations"
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onPasteLink}
+                className="glass-panel rounded-[10px] p-2 text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                title="Paste YouTube Link (Ctrl+V)"
+                aria-label="Paste YouTube Link"
+              >
+                <Clipboard className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="glass-panel rounded-[10px] p-2 text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                title="Refresh feed"
+                aria-label="Refresh feed"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      {/* Dynamic Edge-to-Edge Video Grid */}
+      {/* Dynamic Responsive Video Grid */}
       {loading && displayed.length === 0 ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {Array.from({ length: 12 }).map((_, i) => (
             <div key={i} className="glass-panel overflow-hidden rounded-2xl animate-pulse">
               <div className="aspect-video bg-white/5" />
@@ -146,17 +157,8 @@ export function DiscoverView({
         </div>
       ) : displayed.length === 0 ? (
         <div className="glass-panel flex flex-col items-center justify-center rounded-2xl px-6 py-20 text-center">
-          <p className="font-display text-base font-semibold text-white">
-            {offlineMode
-              ? 'No offline videos saved yet'
-              : error || 'No videos loaded from YouTube'}
-          </p>
-          <p className="mt-1.5 max-w-md text-xs text-slate-400">
-            {offlineMode
-              ? 'Switch back to Online mode and download any video to watch it offline.'
-              : 'Try refreshing or searching for any video above.'}
-          </p>
-          {!offlineMode && (
+          <p className="max-w-lg text-sm font-medium text-slate-200">{emptyMessage}</p>
+          {!offlineMode && topic !== 'subscriptions' && topic !== 'history' && (
             <button
               type="button"
               onClick={onRefresh}
@@ -168,13 +170,13 @@ export function DiscoverView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(285px,1fr))] gap-5">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {displayed.map((video) => {
             const isOffline = offlineSet.has(video.id);
             return (
               <article
                 key={video.id}
-                className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-transform duration-150 hover:-translate-y-0.5"
+                className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-all duration-150 hover:-translate-y-0.5 hover:shadow-xl"
               >
                 <button
                   type="button"
@@ -186,10 +188,10 @@ export function DiscoverView({
                     alt={video.title}
                     referrerPolicy="no-referrer"
                     loading="lazy"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
                   />
                   {video.duration && (
-                    <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
+                    <span className="absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-white">
                       {video.duration}
                     </span>
                   )}
@@ -204,7 +206,7 @@ export function DiscoverView({
                   <button
                     type="button"
                     onClick={() => onPlayVideo(video)}
-                    className="block text-left font-display text-sm font-semibold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
+                    className="block text-left font-display text-sm font-bold leading-snug text-slate-100 hover:text-white line-clamp-2 cursor-pointer"
                   >
                     {video.title}
                   </button>
@@ -229,20 +231,31 @@ export function DiscoverView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    {/* Native 3-Button Card Action Row: Add to Queue · Save to Playlist · Download */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onAddToQueue(video)}
+                        className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                        title="Add to Queue"
+                        aria-label={`Add ${video.title} to queue`}
+                      >
+                        <ListPlus className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onAddToPlaylist(video)}
-                        className="rounded-lg bg-white/5 p-1.5 text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
-                        title="Add to playlist"
-                        aria-label={`Add ${video.title} to playlist`}
+                        className="rounded-lg border border-white/10 bg-white/[0.07] p-1.5 text-slate-200 hover:bg-white/15 hover:text-white cursor-pointer"
+                        title="Save to Playlist"
+                        aria-label={`Save ${video.title} to playlist`}
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Bookmark className="h-3.5 w-3.5" />
                       </button>
                       <HoldSlideDownloadButton
                         video={video}
                         onSelectQuality={onDownloadVideo}
-                        className="bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+                        title="Download · Hold for quality"
+                        className="border border-white/10 bg-white/[0.07] text-slate-200 hover:text-white"
                       />
                     </div>
                   </div>
