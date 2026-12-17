@@ -197,8 +197,6 @@ component PresetSwatch inherits Rectangle {
     in property <string> subtitle;
     in property <color> swatch-color;
     in property <bool> selected;
-    in property <bool> locked: false;
-    in property <string> badge-text: "";
     callback picked();
 
     height: 78px;
@@ -207,19 +205,14 @@ component PresetSwatch inherits Rectangle {
     background: selected ? Theme.surface-elevated : Theme.surface-glass;
     border-width: selected ? 2px : 1px;
     border-color: selected ? root.swatch-color : Theme.border-hairline;
-    opacity: root.locked ? 0.68 : 1.0;
 
     animate border-color { duration: 180ms; }
 
     TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: root.locked ? default : pointer;
-        clicked => {
-            if (!root.locked) {
-                root.picked();
-            }
-        }
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
     }
 
     HorizontalLayout {
@@ -242,35 +235,11 @@ component PresetSwatch inherits Rectangle {
             alignment: center;
             spacing: 3px;
 
-            HorizontalLayout {
-                alignment: space-between;
-                spacing: 8px;
-
-                Text {
-                    text: root.name;
-                    color: Theme.text-primary;
-                    font-size: 14px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-
-                if root.badge-text != "": Rectangle {
-                    height: 19px;
-                    width: Math.max(54px, sw-bdg.preferred-width + 12px);
-                    border-radius: 5px;
-                    background: root.locked ? #ffffff10 : root.swatch-color.with-alpha(0.24);
-                    border-width: 1px;
-                    border-color: root.locked ? Theme.border-hairline : root.swatch-color;
-
-                    sw-bdg := Text {
-                        text: root.badge-text;
-                        color: root.locked ? Theme.text-secondary : #ffffff;
-                        font-size: 10px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
+            Text {
+                text: root.name;
+                color: Theme.text-primary;
+                font-size: 14px;
+                font-weight: 700;
             }
 
             Text {
@@ -474,20 +443,8 @@ export component SettingsView inherits VerticalLayout {
     in property <int> dock-width: 632;
     in property <int> dock-height: 58;
     in-out property <string> download-dir: "";
-    in property <bool> focus-mode: false;
-    in property <int> break-interval-mins: 45;
-    in property <bool> night-care-enabled: false;
-    in property <bool> chime-enabled: true;
-    in property <int> session-videos-watched: 0;
-    in property <int> session-watch-mins: 0;
-    in property <string> sb-saved-today-text: "0s";
-    in property <int> streak-days: 0;
-    in property <int> videos-completed: 0;
-    in property <int> downloads-completed: 0;
-    in property <bool> emerald-unlocked: false;
-    in property <bool> sakura-unlocked: false;
 
-    property <int> active-section: 0; // 0: Playback, 1: Appearance, 2: Floating Dock, 3: System & Tray, 4: Privacy & Data, 5: Wellbeing & Rewards
+    property <int> active-section: 0; // 0: Playback, 1: Appearance, 2: Floating Dock, 3: System & Tray, 4: Privacy & Data
 
     callback select-preset(int);
     callback set-vibrancy(string);
@@ -504,10 +461,6 @@ export component SettingsView inherits VerticalLayout {
     callback set-caption-font-size(int);
     callback toggle-minimize-to-tray();
     callback toggle-history-enabled();
-    callback toggle-focus-mode();
-    callback set-break-interval(int);
-    callback toggle-night-care();
-    callback toggle-chime-enabled();
     callback dock-size-changed(int, int);
     callback set-download-dir(string);
     callback pick-download-preset(int);
@@ -666,14 +619,6 @@ export component SettingsView inherits VerticalLayout {
                     icon-path: "M 12 3 L 20 6 L 20 12 C 20 16.5 16.5 19.8 12 21 C 7.5 19.8 4 16.5 4 12 L 4 6 Z";
                     active: root.active-section == 4;
                     clicked => { root.active-section = 4; }
-                }
-
-                NavCategoryItem {
-                    label: "Wellbeing & Rewards";
-                    subtitle: "Focus, breaks, streaks & chimes";
-                    icon-path: "M 12 3 L 14.5 8.5 L 20.5 9.2 L 16 13.3 L 17.2 19.5 L 12 16.5 L 6.8 19.5 L 8 13.3 L 3.5 9.2 L 9.5 8.5 Z";
-                    active: root.active-section == 5;
-                    clicked => { root.active-section = 5; }
                 }
             }
         }
@@ -1041,29 +986,6 @@ export component SettingsView inherits VerticalLayout {
                         swatch-color: #f59e0b;
                         selected: Theme.preset-index == 3;
                         picked => { root.select-preset(3); }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 12px;
-
-                    PresetSwatch {
-                        name: "Emerald Zen";
-                        subtitle: "Serene pine + emerald glow (Finish 3 videos)";
-                        swatch-color: #10b981;
-                        selected: Theme.preset-index == 4;
-                        locked: !root.emerald-unlocked;
-                        badge-text: root.emerald-unlocked ? "Unlocked" : (root.videos-completed + "/3 Videos");
-                        picked => { root.select-preset(4); }
-                    }
-                    PresetSwatch {
-                        name: "Cyber Sakura";
-                        subtitle: "Neon plum + sakura pink (5 downloads or 5m saved)";
-                        swatch-color: #ec4899;
-                        selected: Theme.preset-index == 5;
-                        locked: !root.sakura-unlocked;
-                        badge-text: root.sakura-unlocked ? "Unlocked" : (root.downloads-completed + "/5 Downloads");
-                        picked => { root.select-preset(5); }
                     }
                 }
 
@@ -1753,209 +1675,6 @@ export component SettingsView inherits VerticalLayout {
                             }
                         }
                     }
-                }
-            }
-
-            // SECTION 5: WELLBEING & REWARDS
-            if root.active-section == 5: VerticalLayout {
-                spacing: 12px;
-
-                Text {
-                    text: "Wellbeing, Focus & Milestones";
-                    color: Theme.text-primary;
-                    font-size: 18px;
-                    font-weight: 700;
-                }
-
-                // Streaks, SponsorBlock Savings & Unlock Stats Card
-                Rectangle {
-                    height: wb-stats-col.preferred-height;
-                    border-radius: Theme.radius-md;
-                    background: Theme.surface-glass;
-                    border-width: 1px;
-                    border-color: Theme.border-hairline;
-
-                    wb-stats-col := VerticalLayout {
-                        padding: 16px;
-                        spacing: 12px;
-
-                        HorizontalLayout {
-                            spacing: 12px;
-
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 74px;
-                                border-radius: Theme.radius-sm;
-                                background: #f59e0b16;
-                                border-width: 1px;
-                                border-color: #f59e0b44;
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    Text {
-                                        text: root.streak-days + " days";
-                                        color: #fbbf24;
-                                        font-size: 20px;
-                                        font-weight: 800;
-                                        horizontal-alignment: center;
-                                    }
-                                    Text {
-                                        text: "Curiosity Streak";
-                                        color: Theme.text-secondary;
-                                        font-size: 11px;
-                                        horizontal-alignment: center;
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 74px;
-                                border-radius: Theme.radius-sm;
-                                background: Theme.accent-soft;
-                                border-width: 1px;
-                                border-color: Theme.accent;
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    Text {
-                                        text: root.sb-saved-today-text;
-                                        color: #ffffff;
-                                        font-size: 20px;
-                                        font-weight: 800;
-                                        horizontal-alignment: center;
-                                    }
-                                    Text {
-                                        text: "Ad Time Saved Today";
-                                        color: Theme.text-secondary;
-                                        font-size: 11px;
-                                        horizontal-alignment: center;
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                height: 74px;
-                                border-radius: Theme.radius-sm;
-                                background: #ffffff0c;
-                                border-width: 1px;
-                                border-color: Theme.border-hairline;
-                                VerticalLayout {
-                                    alignment: center;
-                                    spacing: 3px;
-                                    Text {
-                                        text: root.session-videos-watched + " · " + root.session-watch-mins + "m";
-                                        color: Theme.text-primary;
-                                        font-size: 20px;
-                                        font-weight: 800;
-                                        horizontal-alignment: center;
-                                    }
-                                    Text {
-                                        text: "Session Watch";
-                                        color: Theme.text-secondary;
-                                        font-size: 11px;
-                                        horizontal-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: "Theme Rewards: Emerald Zen (" + (root.emerald-unlocked ? "Unlocked!" : root.videos-completed + "/3 finished videos") + ")  ·  Cyber Sakura (" + (root.sakura-unlocked ? "Unlocked!" : root.downloads-completed + "/5 offline downloads or 5m SponsorBlock saved") + ")";
-                            color: Theme.text-secondary;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-
-                SettingToggleRow {
-                    title: "Focus Home Mode (Calm Feed)";
-                    description: "Limits your Home feed to Today's 6 curated picks, filters out Shorts, and hides clickbait view counts so you can watch intentionally.";
-                    badge: root.focus-mode ? "Calm" : "Off";
-                    checked: root.focus-mode;
-                    toggled => { root.toggle-focus-mode(); }
-                }
-
-                // Session Break Reminder Interval Card
-                Rectangle {
-                    height: brk-card-col.preferred-height;
-                    border-radius: Theme.radius-md;
-                    background: Theme.surface-glass;
-                    border-width: 1px;
-                    border-color: Theme.border-hairline;
-
-                    brk-card-col := VerticalLayout {
-                        padding: 16px;
-                        spacing: 10px;
-
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text {
-                                text: "Session Break Reminder";
-                                color: Theme.text-primary;
-                                font-size: 14px;
-                                font-weight: 700;
-                            }
-                            Text {
-                                text: "Gently pauses playback after continuous watching and shows a stretch prompt with your session summary.";
-                                color: Theme.text-secondary;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            for b-opt in [
-                                { lbl: "Off", mins: 0 },
-                                { lbl: "30 min", mins: 30 },
-                                { lbl: "45 min", mins: 45 },
-                                { lbl: "60 min", mins: 60 },
-                            ]: Rectangle {
-                                height: 34px;
-                                horizontal-stretch: 1;
-                                border-radius: 8px;
-                                background: root.break-interval-mins == b-opt.mins ? Theme.accent : #ffffff12;
-                                border-width: 1px;
-                                border-color: root.break-interval-mins == b-opt.mins ? Theme.accent : Theme.border-hairline;
-
-                                TouchArea {
-                                    width: 100%;
-                                    height: 100%;
-                                    mouse-cursor: pointer;
-                                    clicked => { root.set-break-interval(b-opt.mins); }
-                                }
-
-                                Text {
-                                    text: b-opt.lbl;
-                                    color: #ffffff;
-                                    font-size: 12px;
-                                    font-weight: root.break-interval-mins == b-opt.mins ? 700 : 500;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                SettingToggleRow {
-                    title: "Late-Night Eye Care Schedule";
-                    description: "Automatically shifts WinTube to a warmer, low-blue-light palette between 22:00 and 06:00 local time to reduce evening eye strain.";
-                    badge: root.night-care-enabled ? (Theme.night-care-active ? "Warm On" : "22:00–06:00") : "Off";
-                    checked: root.night-care-enabled;
-                    toggled => { root.toggle-night-care(); }
-                }
-
-                SettingToggleRow {
-                    title: "Tactile Micro-Celebration Chimes";
-                    description: "Plays a gentle soft harmonic chime on likes, channel subscriptions, completed downloads, and unlocked reward themes.";
-                    badge: root.chime-enabled ? "On" : "Muted";
-                    checked: root.chime-enabled;
-                    toggled => { root.toggle-chime-enabled(); }
                 }
             }
         }

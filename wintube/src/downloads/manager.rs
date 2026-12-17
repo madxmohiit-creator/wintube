@@ -217,31 +217,6 @@ impl DownloadManager {
                         }
                         let _ = db.upsert_download(&record);
                         notify_ui(&ui_weak, &db);
-                        if total_bytes > 0 {
-                            if let Ok((stats, unlock_msg)) = db.record_download_completed() {
-                                let ui_done = ui_weak.clone();
-                                let unlocked_str = unlock_msg.map(|m| m.to_string());
-                                let dl_title = record.title.clone();
-                                let dl_count = stats.downloads_completed as i32;
-                                let sakura = stats.is_sakura_unlocked();
-                                let rt_c = tokio::runtime::Handle::current();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(app) = ui_done.upgrade() {
-                                        app.set_downloads_completed(dl_count);
-                                        app.set_sakura_unlocked(sakura);
-                                        if app.get_chime_enabled() {
-                                            crate::player::audio::play_ui_chime(
-                                                if unlocked_str.is_some() { 2 } else { 1 },
-                                            );
-                                        }
-                                        let msg = unlocked_str.unwrap_or_else(|| {
-                                            format!("Saved offline: {dl_title}")
-                                        });
-                                        crate::show_celebration(&rt_c, &ui_done, msg);
-                                    }
-                                });
-                            }
-                        }
                         return;
                     }
                     Err(DownloadOutcome::Cancelled) => {

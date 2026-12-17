@@ -33,10 +33,6 @@ fn default_eq_preset() -> i32 {
     0
 }
 
-fn default_break_interval_mins() -> i32 {
-    45
-}
-
 pub fn default_download_dir() -> String {
     let mut dir = dirs::video_dir()
         .or_else(dirs::download_dir)
@@ -89,14 +85,6 @@ pub struct ThemeSettings {
     pub loudness_norm: bool,
     #[serde(default = "default_download_dir")]
     pub download_dir: String,
-    #[serde(default = "default_false")]
-    pub focus_mode: bool,
-    #[serde(default = "default_break_interval_mins")]
-    pub break_interval_mins: i32,
-    #[serde(default = "default_false")]
-    pub night_care_enabled: bool,
-    #[serde(default = "default_true")]
-    pub chime_enabled: bool,
 }
 
 impl Default for ThemeSettings {
@@ -124,10 +112,6 @@ impl Default for ThemeSettings {
             eq_preset: default_eq_preset(),
             loudness_norm: false,
             download_dir: default_download_dir(),
-            focus_mode: false,
-            break_interval_mins: default_break_interval_mins(),
-            night_care_enabled: false,
-            chime_enabled: true,
         }
     }
 }

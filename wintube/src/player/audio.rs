@@ -246,200 +246,6 @@ pub struct WasapiSink {
     pub dst_channels: usize,
 }
 
-/// Real-time 12-band Goertzel spectrum + overall RMS energy analyzer (zero allocations).
-pub struct AudioSpectrumAnalyzer {
-    coeffs: [f32; 12],
-    levels: [f32; 12],
-    energy: f32,
-}
-
-impl AudioSpectrumAnalyzer {
-    const BAND_FREQS: [f32; 12] = [
-        80.0, 140.0, 240.0, 400.0, 650.0, 1050.0, 1650.0, 2600.0, 4100.0, 6400.0, 9400.0, 13200.0,
-    ];
-
-    pub fn new(sample_rate: u32) -> Self {
-        let sr = sample_rate.max(8_000) as f32;
-        let mut coeffs = [0.0f32; 12];
-        for (i, &f) in Self::BAND_FREQS.iter().enumerate() {
-            let omega = 2.0 * std::f32::consts::PI * (f / sr).min(0.45);
-            coeffs[i] = 2.0 * omega.cos();
-        }
-        Self {
-            coeffs,
-            levels: [0.0; 12],
-            energy: 0.0,
-        }
-    }
-
-    pub fn analyze_interleaved(&mut self, samples: &[f32], channels: usize) -> (u64, u64) {
-        let ch = channels.max(1);
-        let frames = samples.len() / ch;
-        if frames < 8 {
-            return (0, 0);
-        }
-        let n = frames.min(96);
-        let step = (frames / n).max(1);
-
-        // Compute overall RMS
-        let mut sum_sq = 0.0f32;
-        let mut count = 0usize;
-        for f_idx in (0..frames).step_by(step).take(n) {
-            let s = samples[f_idx * ch];
-            sum_sq += s * s;
-            count += 1;
-        }
-        let rms = (sum_sq / (count.max(1) as f32)).sqrt();
-        let inst_energy = (rms * 3.4).clamp(0.0, 1.0);
-        let e_alpha = if inst_energy > self.energy { 0.45 } else { 0.14 };
-        self.energy += (inst_energy - self.energy) * e_alpha;
-
-        let inv_n = 1.0 / (count.max(1) as f32);
-        for (b, &coeff) in self.coeffs.iter().enumerate() {
-            let mut s_prev = 0.0f32;
-            let mut s_prev2 = 0.0f32;
-            for f_idx in (0..frames).step_by(step).take(n) {
-                let x = samples[f_idx * ch];
-                let s = x + coeff * s_prev - s_prev2;
-                s_prev2 = s_prev;
-                s_prev = s;
-            }
-            let power = (s_prev2 * s_prev2 + s_prev * s_prev - coeff * s_prev * s_prev2).max(0.0);
-            let mag = (power.sqrt() * inv_n * (2.6 + b as f32 * 0.28)).clamp(0.0, 1.0);
-            let shaped = mag.powf(0.72);
-            let alpha = if shaped > self.levels[b] { 0.55 } else { 0.16 };
-            self.levels[b] += (shaped - self.levels[b]) * alpha;
-        }
-
-        let mut lo: u64 = 0;
-        for i in 0..8 {
-            let q = (self.levels[i].clamp(0.0, 1.0) * 255.0).round() as u64;
-            lo |= q << (i * 8);
-        }
-        let mut hi: u64 = 0;
-        for i in 8..12 {
-            let q = (self.levels[i].clamp(0.0, 1.0) * 255.0).round() as u64;
-            hi |= q << ((i - 8) * 8);
-        }
-        let eq = (self.energy.clamp(0.0, 1.0) * 255.0).round() as u64;
-        hi |= eq << 32;
-        (lo, hi)
-    }
-}
-
-pub fn unpack_spectrum(lo: u64, hi: u64) -> (f32, [f32; 12]) {
-    let mut bars = [0.0f32; 12];
-    for (i, slot) in bars.iter_mut().enumerate().take(8) {
-        *slot = ((lo >> (i * 8)) & 0xff) as f32 / 255.0;
-    }
-    for (i, slot) in bars.iter_mut().enumerate().skip(8) {
-        *slot = ((hi >> ((i - 8) * 8)) & 0xff) as f32 / 255.0;
-    }
-    let energy = ((hi >> 32) & 0xff) as f32 / 255.0;
-    (energy, bars)
-}
-
-/// Plays a subtle, non-blocking pure-Rust harmonic chime for tactile UI delight.
-/// `kind`: 0 = soft pop (like/subscribe), 1 = chime (download done), 2 = sparkle (milestone).
-pub fn play_ui_chime(kind: u8) {
-    std::thread::spawn(move || {
-        let host = cpal::default_host();
-        let Some(device) = host.default_output_device() else {
-            return;
-        };
-        let Ok(supported) = device.default_output_config() else {
-            return;
-        };
-        let fmt = supported.sample_format();
-        if !matches!(fmt, SampleFormat::F32 | SampleFormat::I16) {
-            return;
-        }
-        let cfg: StreamConfig = supported.into();
-        let sr = cfg.sample_rate.0.max(8_000) as f32;
-        let ch = (cfg.channels as usize).max(1);
-        let dur_secs = match kind {
-            2 => 0.34f32,
-            1 => 0.24f32,
-            _ => 0.14f32,
-        };
-        let total_frames = (sr * dur_secs) as usize;
-        let idx = Arc::new(AtomicU32::new(0));
-        let idx_c = idx.clone();
-
-        let next_sample = move |frame_i: usize| -> f32 {
-            if frame_i >= total_frames {
-                return 0.0;
-            }
-            let t = frame_i as f32 / sr;
-            let env = (t / 0.012).min(1.0) * (-t * (if kind == 2 { 8.0 } else { 13.0 })).exp();
-            let raw = match kind {
-                2 => {
-                    // Warm 3-note ascending glass chord
-                    let f1 = 587.33 * 2.0 * std::f32::consts::PI; // D5
-                    let f2 = 739.99 * 2.0 * std::f32::consts::PI; // F#5
-                    let f3 = 880.00 * 2.0 * std::f32::consts::PI; // A5
-                    let g2 = if t > 0.06 { 1.0 } else { 0.0 };
-                    let g3 = if t > 0.12 { 1.0 } else { 0.0 };
-                    (f1 * t).sin() * 0.45 + (f2 * t).sin() * 0.35 * g2 + (f3 * t).sin() * 0.4 * g3
-                }
-                1 => {
-                    let f1 = 659.25 * 2.0 * std::f32::consts::PI; // E5
-                    let f2 = 987.77 * 2.0 * std::f32::consts::PI; // B5
-                    let g2 = if t > 0.05 { 1.0 } else { 0.0 };
-                    (f1 * t).sin() * 0.5 + (f2 * t).sin() * 0.45 * g2
-                }
-                _ => {
-                    let f1 = 783.99 * 2.0 * std::f32::consts::PI; // G5
-                    (f1 * t).sin() * 0.65
-                }
-            };
-            raw * env * 0.08
-        };
-
-        let stream = match fmt {
-            SampleFormat::F32 => device.build_output_stream(
-                &cfg,
-                move |data: &mut [f32], _| {
-                    let mut cur = idx_c.load(Ordering::Relaxed) as usize;
-                    for frame in data.chunks_mut(ch) {
-                        let s = next_sample(cur);
-                        for slot in frame.iter_mut() {
-                            *slot = s;
-                        }
-                        cur = cur.saturating_add(1);
-                    }
-                    idx_c.store(cur as u32, Ordering::Relaxed);
-                },
-                |_| {},
-                None,
-            ),
-            SampleFormat::I16 => device.build_output_stream(
-                &cfg,
-                move |data: &mut [i16], _| {
-                    let mut cur = idx_c.load(Ordering::Relaxed) as usize;
-                    for frame in data.chunks_mut(ch) {
-                        let s = (next_sample(cur).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        for slot in frame.iter_mut() {
-                            *slot = s;
-                        }
-                        cur = cur.saturating_add(1);
-                    }
-                    idx_c.store(cur as u32, Ordering::Relaxed);
-                },
-                |_| {},
-                None,
-            ),
-            _ => return,
-        };
-
-        if let Ok(s) = stream {
-            if s.play().is_ok() {
-                std::thread::sleep(Duration::from_millis((dur_secs * 1000.0) as u64 + 60));
-            }
-        }
-    });
-}
-
 #[derive(Clone)]
 struct CallbackCtx {
     ring: Arc<AudioRing>,
@@ -454,9 +260,6 @@ struct CallbackCtx {
     eq_preset: Arc<AtomicU8>,
     loudness_norm: Arc<AtomicBool>,
     dsp: Arc<Mutex<AudioDspProcessor>>,
-    spectrum: Arc<Mutex<AudioSpectrumAnalyzer>>,
-    spectrum_lo: Arc<AtomicU64>,
-    spectrum_hi: Arc<AtomicU64>,
     dst_channels: u64,
     dst_rate: u64,
 }
@@ -465,8 +268,6 @@ impl CallbackCtx {
     fn fill_f32(&self, out: &mut [f32]) {
         if self.paused.load(Ordering::Relaxed) {
             out.fill(0.0);
-            self.spectrum_lo.store(0, Ordering::Relaxed);
-            self.spectrum_hi.store(0, Ordering::Relaxed);
             return;
         }
         let got = self.ring.pop_into(out);
@@ -489,12 +290,6 @@ impl CallbackCtx {
                 if let Some(mut dsp) = self.dsp.try_lock() {
                     dsp.process_in_place(&mut out[..got], eq, norm);
                 }
-            }
-
-            if let Some(mut spec) = self.spectrum.try_lock() {
-                let (lo, hi) = spec.analyze_interleaved(&out[..got], self.dst_channels as usize);
-                self.spectrum_lo.store(lo, Ordering::Relaxed);
-                self.spectrum_hi.store(hi, Ordering::Relaxed);
             }
         }
         if self.muted.load(Ordering::Relaxed) {
@@ -521,8 +316,6 @@ pub fn open_wasapi_output(
     speed_bits: Arc<AtomicU32>,
     eq_preset: Arc<AtomicU8>,
     loudness_norm: Arc<AtomicBool>,
-    spectrum_lo: Arc<AtomicU64>,
-    spectrum_hi: Arc<AtomicU64>,
 ) -> Result<WasapiSink> {
     let host = cpal::default_host();
     let device = host
@@ -541,7 +334,6 @@ pub fn open_wasapi_output(
     let clock_accum_us = Arc::new(AtomicU64::new(0));
     let base_ms = Arc::new(AtomicU64::new(base_ms_init));
     let dsp = Arc::new(Mutex::new(AudioDspProcessor::new(dst_rate, dst_channels)));
-    let spectrum = Arc::new(Mutex::new(AudioSpectrumAnalyzer::new(dst_rate)));
 
     let ctx = CallbackCtx {
         ring: ring.clone(),
@@ -556,9 +348,6 @@ pub fn open_wasapi_output(
         eq_preset,
         loudness_norm,
         dsp,
-        spectrum,
-        spectrum_lo,
-        spectrum_hi,
         dst_channels: dst_channels as u64,
         dst_rate: dst_rate as u64,
     };

@@ -64,34 +64,6 @@ pub struct StoredSubscription {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WellbeingStats {
-    #[serde(default)]
-    pub watch_streak_days: u32,
-    #[serde(default)]
-    pub last_active_day: i64,
-    #[serde(default)]
-    pub videos_completed: u32,
-    #[serde(default)]
-    pub downloads_completed: u32,
-    #[serde(default)]
-    pub sb_saved_today_secs: u64,
-    #[serde(default)]
-    pub sb_saved_day: i64,
-    #[serde(default)]
-    pub sb_saved_total_secs: u64,
-}
-
-impl WellbeingStats {
-    pub fn is_emerald_unlocked(&self) -> bool {
-        self.videos_completed >= 3
-    }
-
-    pub fn is_sakura_unlocked(&self) -> bool {
-        self.downloads_completed >= 5 || self.sb_saved_total_secs >= 300
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoreData {
     playlists: Vec<PlaylistRecord>,
     downloads: Vec<StoredDownload>,
@@ -102,8 +74,6 @@ struct StoreData {
     subscriptions: Vec<StoredSubscription>,
     #[serde(default)]
     resume_positions: HashMap<String, u64>,
-    #[serde(default)]
-    wellbeing: WellbeingStats,
     settings: HashMap<String, String>,
 }
 
@@ -126,10 +96,6 @@ fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn current_day_index() -> i64 {
-    now_secs() / 86_400
 }
 
 impl Database {
@@ -496,26 +462,6 @@ impl Database {
         g.watch_history = incoming.watch_history;
         g.search_history = incoming.search_history;
         g.resume_positions = incoming.resume_positions;
-        g.wellbeing.watch_streak_days = g
-            .wellbeing
-            .watch_streak_days
-            .max(incoming.wellbeing.watch_streak_days);
-        g.wellbeing.last_active_day = g
-            .wellbeing
-            .last_active_day
-            .max(incoming.wellbeing.last_active_day);
-        g.wellbeing.videos_completed = g
-            .wellbeing
-            .videos_completed
-            .max(incoming.wellbeing.videos_completed);
-        g.wellbeing.downloads_completed = g
-            .wellbeing
-            .downloads_completed
-            .max(incoming.wellbeing.downloads_completed);
-        g.wellbeing.sb_saved_total_secs = g
-            .wellbeing
-            .sb_saved_total_secs
-            .max(incoming.wellbeing.sb_saved_total_secs);
         if !incoming.settings.is_empty() {
             g.settings = incoming.settings;
         }
@@ -526,87 +472,5 @@ impl Database {
         let sub_count = g.subscriptions.len();
         self.persist_locked(&g)?;
         Ok((pl_count, sub_count))
-    }
-
-    // ---- Wellbeing, Streaks & Rewards ----
-    pub fn wellbeing_stats(&self) -> WellbeingStats {
-        let today = current_day_index();
-        let mut stats = self.state.lock().wellbeing.clone();
-        if stats.sb_saved_day != today {
-            stats.sb_saved_today_secs = 0;
-        }
-        if stats.last_active_day > 0 && (today - stats.last_active_day) > 1 {
-            stats.watch_streak_days = 0;
-        }
-        stats
-    }
-
-    pub fn record_daily_activity(&self) -> Result<(WellbeingStats, bool)> {
-        let today = current_day_index();
-        let mut g = self.state.lock();
-        let mut streak_bumped = false;
-        if g.wellbeing.last_active_day != today {
-            if g.wellbeing.last_active_day == today - 1 {
-                g.wellbeing.watch_streak_days = g.wellbeing.watch_streak_days.saturating_add(1);
-            } else {
-                g.wellbeing.watch_streak_days = 1;
-            }
-            g.wellbeing.last_active_day = today;
-            streak_bumped = true;
-        } else if g.wellbeing.watch_streak_days == 0 {
-            g.wellbeing.watch_streak_days = 1;
-            streak_bumped = true;
-        }
-        let snapshot = g.wellbeing.clone();
-        self.persist_locked(&g)?;
-        Ok((snapshot, streak_bumped))
-    }
-
-    pub fn record_sb_saved(&self, secs: u64) -> Result<(WellbeingStats, Option<&'static str>)> {
-        let today = current_day_index();
-        let mut g = self.state.lock();
-        let was_sakura = g.wellbeing.is_sakura_unlocked();
-        if g.wellbeing.sb_saved_day != today {
-            g.wellbeing.sb_saved_day = today;
-            g.wellbeing.sb_saved_today_secs = 0;
-        }
-        g.wellbeing.sb_saved_today_secs = g.wellbeing.sb_saved_today_secs.saturating_add(secs);
-        g.wellbeing.sb_saved_total_secs = g.wellbeing.sb_saved_total_secs.saturating_add(secs);
-        let unlocked_msg = if !was_sakura && g.wellbeing.is_sakura_unlocked() {
-            Some("Reward Unlocked: Cyber Sakura theme!")
-        } else {
-            None
-        };
-        let snapshot = g.wellbeing.clone();
-        self.persist_locked(&g)?;
-        Ok((snapshot, unlocked_msg))
-    }
-
-    pub fn record_video_completed(&self) -> Result<(WellbeingStats, Option<&'static str>)> {
-        let mut g = self.state.lock();
-        let was_emerald = g.wellbeing.is_emerald_unlocked();
-        g.wellbeing.videos_completed = g.wellbeing.videos_completed.saturating_add(1);
-        let unlocked_msg = if !was_emerald && g.wellbeing.is_emerald_unlocked() {
-            Some("Reward Unlocked: Emerald Zen theme!")
-        } else {
-            None
-        };
-        let snapshot = g.wellbeing.clone();
-        self.persist_locked(&g)?;
-        Ok((snapshot, unlocked_msg))
-    }
-
-    pub fn record_download_completed(&self) -> Result<(WellbeingStats, Option<&'static str>)> {
-        let mut g = self.state.lock();
-        let was_sakura = g.wellbeing.is_sakura_unlocked();
-        g.wellbeing.downloads_completed = g.wellbeing.downloads_completed.saturating_add(1);
-        let unlocked_msg = if !was_sakura && g.wellbeing.is_sakura_unlocked() {
-            Some("Reward Unlocked: Cyber Sakura theme!")
-        } else {
-            None
-        };
-        let snapshot = g.wellbeing.clone();
-        self.persist_locked(&g)?;
-        Ok((snapshot, unlocked_msg))
     }
 }
