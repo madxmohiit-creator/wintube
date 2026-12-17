@@ -66,6 +66,8 @@ struct TelemetryRefs {
     position_ms: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     eof: Arc<AtomicBool>,
+    spectrum_lo: Arc<AtomicU64>,
+    spectrum_hi: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -243,6 +245,8 @@ impl VideoEngine {
                                 position_ms: handles.position_ms.clone(),
                                 paused: handles.paused.clone(),
                                 eof: handles.eof.clone(),
+                                spectrum_lo: handles.spectrum_lo.clone(),
+                                spectrum_hi: handles.spectrum_hi.clone(),
                             });
                             session.mf = Some(handles);
                         }
@@ -334,6 +338,8 @@ impl VideoEngine {
                                 position_ms: handles.position_ms.clone(),
                                 paused: handles.paused.clone(),
                                 eof: handles.eof.clone(),
+                                spectrum_lo: handles.spectrum_lo.clone(),
+                                spectrum_hi: handles.spectrum_hi.clone(),
                             });
                             session.mf = Some(handles);
                         }
@@ -490,6 +496,20 @@ impl VideoEngine {
             }
         }
         PlaybackSnapshot::default()
+    }
+
+    pub fn spectrum(&self) -> (f32, [f32; 12]) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(t) = self.telemetry.lock().as_ref() {
+                if !t.paused.load(Ordering::Relaxed) {
+                    let lo = t.spectrum_lo.load(Ordering::Relaxed);
+                    let hi = t.spectrum_hi.load(Ordering::Relaxed);
+                    return audio::unpack_spectrum(lo, hi);
+                }
+            }
+        }
+        (0.0, [0.0; 12])
     }
 }
 

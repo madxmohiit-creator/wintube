@@ -124,6 +124,8 @@ pub struct MfSessionHandles {
     pub video_seek_ms: Arc<AtomicI64>,
     pub audio_seek_ms: Arc<AtomicI64>,
     pub seek_gen: Arc<AtomicU64>,
+    pub spectrum_lo: Arc<AtomicU64>,
+    pub spectrum_hi: Arc<AtomicU64>,
 }
 
 impl MfSessionHandles {
@@ -671,6 +673,8 @@ pub(crate) fn spawn_mf_playback(
     let audio_clock_ms = Arc::new(AtomicU64::new(0));
     let audio_clock_active = Arc::new(AtomicBool::new(false));
     let video_frames_rendered = Arc::new(AtomicU64::new(0));
+    let spectrum_lo = Arc::new(AtomicU64::new(0));
+    let spectrum_hi = Arc::new(AtomicU64::new(0));
 
     let resolved_audio_src = audio_source.or_else(|| video_source.clone());
     let has_audio_stream = resolved_audio_src.is_some();
@@ -691,6 +695,8 @@ pub(crate) fn spawn_mf_playback(
         let a_seek = audio_seek_ms.clone();
         let a_clk = audio_clock_ms.clone();
         let a_clk_active = audio_clock_active.clone();
+        let a_spec_lo = spectrum_lo.clone();
+        let a_spec_hi = spectrum_hi.clone();
         let a_vid_frames = video_frames_rendered.clone();
         let a_ui = ui_weak.clone();
         let a_pip = pip_weak.clone();
@@ -710,6 +716,8 @@ pub(crate) fn spawn_mf_playback(
                 a_only,
                 a_eq,
                 a_norm,
+                a_spec_lo,
+                a_spec_hi,
                 has_video,
                 a_vid_frames,
                 a_stop,
@@ -961,6 +969,8 @@ pub(crate) fn spawn_mf_playback(
         video_seek_ms,
         audio_seek_ms,
         seek_gen,
+        spectrum_lo,
+        spectrum_hi,
     }
 }
 
@@ -1290,6 +1300,8 @@ fn run_mf_audio_thread(
     audio_only: Arc<AtomicBool>,
     eq_preset: Arc<AtomicU8>,
     loudness_norm: Arc<AtomicBool>,
+    spectrum_lo: Arc<AtomicU64>,
+    spectrum_hi: Arc<AtomicU64>,
     has_video: bool,
     video_frames_rendered: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
@@ -1325,6 +1337,8 @@ fn run_mf_audio_thread(
         speed_bits.clone(),
         eq_preset,
         loudness_norm,
+        spectrum_lo,
+        spectrum_hi,
     )?;
 
     let audio_idx = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;

@@ -9,6 +9,7 @@ import {
     DownloadItemData,
     PlaylistData,
     QueueItemData,
+    SpectrumData,
     SponsorSegmentData,
     StreamFormatData,
     VideoCardData,
@@ -32,6 +33,7 @@ export {
     DownloadItemData,
     PlaylistData,
     QueueItemData,
+    SpectrumData,
     SponsorSegmentData,
     StreamFormatData,
     VideoCardData,
@@ -92,6 +94,26 @@ export component AppWindow inherits Window {
     in-out property <string> settings-status: "";
     in-out property <string> player-status: "";
     in-out property <string> player-toast: "";
+
+    // Wellbeing, Calm Focus, Streaks, Rewards & Spectrum telemetry
+    in-out property <SpectrumData> spectrum;
+    in-out property <bool> focus-mode: false;
+    in-out property <int> break-interval-mins: 45;
+    in-out property <bool> night-care-enabled: false;
+    in-out property <bool> chime-enabled: true;
+    in-out property <bool> break-overlay-open: false;
+    in-out property <string> break-summary-text: "";
+    in-out property <int> session-videos-watched: 0;
+    in-out property <int> session-watch-mins: 0;
+    in-out property <string> sb-saved-today-text: "0s";
+    in-out property <int> streak-days: 0;
+    in-out property <int> videos-completed: 0;
+    in-out property <int> downloads-completed: 0;
+    in-out property <bool> emerald-unlocked: false;
+    in-out property <bool> sakura-unlocked: false;
+    in-out property <bool> speed-boost-active: false;
+    in-out property <string> queue-total-text: "";
+    in-out property <string> celebration-text: "";
 
     // GTA-style Circular Radial Wheel Hold -> Slide -> Release state
     property <bool> dl-bubble-open: false;
@@ -222,6 +244,15 @@ export component AppWindow inherits Window {
     callback reset-algorithm-cache();
     callback clear-media-cache();
     callback reset-all-settings();
+    callback toggle-focus-mode();
+    callback play-mood-roulette(int);
+    callback set-break-interval(int);
+    callback dismiss-break(bool);
+    callback toggle-night-care();
+    callback toggle-chime-enabled();
+    callback boost-speed-start();
+    callback boost-speed-end();
+    callback move-queue-item(int, int);
 
     property <int> grid-columns: root.width >= 1520px ? 5 : root.width >= 1180px ? 4 : root.width >= 860px ? 3 : 2;
     property <length> last-scroll-y: 0px;
@@ -447,11 +478,19 @@ export component AppWindow inherits Window {
                         comments-loading: root.comments-loading;
                         comments: root.current-comments;
                         related-videos: root.related-videos;
+                        spectrum: root.spectrum;
+                        speed-boost-active: root.speed-boost-active;
+                        break-overlay-open: root.break-overlay-open;
+                        break-summary-text: root.break-summary-text;
+                        queue-total-text: root.queue-total-text;
 
                         toggle-play => { root.toggle-play-pause(); }
                         toggle-mute => { root.toggle-mute(); }
                         set-volume(v) => { root.set-volume(v); }
                         cycle-speed => { root.cycle-speed(); }
+                        boost-speed-start => { root.boost-speed-start(); }
+                        boost-speed-end => { root.boost-speed-end(); }
+                        dismiss-break(take-break) => { root.dismiss-break(take-break); }
                         toggle-loop => { root.toggle-loop(); }
                         cycle-ab-loop => { root.cycle-ab-loop(); }
                         cycle-sleep-timer => { root.cycle-sleep-timer(); }
@@ -477,6 +516,7 @@ export component AppWindow inherits Window {
                         add-to-playlist => { root.add-to-playlist(root.current-video.id); }
                         add-to-queue(id) => { root.add-to-queue(id); }
                         remove-from-queue(idx) => { root.remove-from-queue(idx); }
+                        move-queue-item(idx, delta) => { root.move-queue-item(idx, delta); }
                         clear-queue => { root.clear-queue(); }
                         play-next-in-queue => { root.play-next-in-queue(); }
                         cancel-up-next => { root.cancel-up-next(); }
@@ -638,10 +678,146 @@ export component AppWindow inherits Window {
                             }
                         }
 
+                        // Mood Roulette & Calm Focus Row
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Mood Roulette:";
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                for mood-lbl[m-idx] in ["Surprise Me", "5-Min Learn", "Chill Lo-Fi", "Tech Dive", "Music Mix"]: Rectangle {
+                                    height: 28px;
+                                    width: Math.max(78px, mood-row.preferred-width);
+                                    border-radius: 8px;
+                                    background: mood-ta.has-hover ? Theme.accent-soft : #ffffff0c;
+                                    border-width: 1px;
+                                    border-color: mood-ta.has-hover ? Theme.accent : Theme.border-hairline;
+                                    animate background { duration: 140ms; }
+                                    animate border-color { duration: 140ms; }
+
+                                    mood-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.play-mood-roulette(m-idx); }
+                                    }
+
+                                    mood-row := HorizontalLayout {
+                                        height: 100%;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        alignment: center;
+                                        Text {
+                                            text: mood-lbl;
+                                            color: mood-ta.has-hover ? #ffffff : Theme.text-secondary;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                if root.streak-days > 0: Rectangle {
+                                    height: 28px;
+                                    width: Math.max(74px, streak-txt.preferred-width + 18px);
+                                    border-radius: 8px;
+                                    background: #f59e0b22;
+                                    border-width: 1px;
+                                    border-color: #f59e0b88;
+
+                                    streak-txt := Text {
+                                        text: root.streak-days + "d Streak";
+                                        color: #fbbf24;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 28px;
+                                    width: Math.max(106px, focus-pill-row.preferred-width);
+                                    border-radius: 8px;
+                                    background: root.focus-mode ? Theme.accent-soft : (foc-ta.has-hover ? Theme.surface-elevated : Theme.surface-glass);
+                                    border-width: 1px;
+                                    border-color: root.focus-mode ? Theme.accent : Theme.border-hairline;
+                                    animate background { duration: 140ms; }
+                                    animate border-color { duration: 140ms; }
+
+                                    foc-ta := TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-focus-mode(); }
+                                    }
+
+                                    focus-pill-row := HorizontalLayout {
+                                        height: 100%;
+                                        padding-left: 11px;
+                                        padding-right: 11px;
+                                        alignment: center;
+                                        Text {
+                                            text: root.focus-mode ? "Focus Mode: On" : "Focus Mode";
+                                            color: root.focus-mode ? Theme.accent : Theme.text-secondary;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.focus-mode && root.active-topic == 0: Rectangle {
+                            height: 36px;
+                            border-radius: 10px;
+                            background: Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: space-between;
+                                Text {
+                                    text: "Calm Focus Feed · Showing Today's 6 Picks with Shorts & view counts hidden";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "Saved today: " + root.sb-saved-today-text;
+                                    color: Theme.accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
                         DynamicVideoGrid {
                             items: root.home-videos;
                             columns: root.grid-columns;
                             is-loading: root.is-loading;
+                            hide-views: root.focus-mode;
                             empty-message: root.active-topic == 1
                                 ? "No local subscriptions yet. Click + Subscribe on any channel or video to build your private feed."
                                 : root.active-topic == 2
@@ -1042,6 +1218,18 @@ export component AppWindow inherits Window {
                         dock-width: root.dock-width;
                         dock-height: root.dock-height;
                         download-dir <=> root.download-dir;
+                        focus-mode: root.focus-mode;
+                        break-interval-mins: root.break-interval-mins;
+                        night-care-enabled: root.night-care-enabled;
+                        chime-enabled: root.chime-enabled;
+                        session-videos-watched: root.session-videos-watched;
+                        session-watch-mins: root.session-watch-mins;
+                        sb-saved-today-text: root.sb-saved-today-text;
+                        streak-days: root.streak-days;
+                        videos-completed: root.videos-completed;
+                        downloads-completed: root.downloads-completed;
+                        emerald-unlocked: root.emerald-unlocked;
+                        sakura-unlocked: root.sakura-unlocked;
 
                         select-preset(idx) => {
                             Theme.preset-index = idx;
@@ -1064,6 +1252,10 @@ export component AppWindow inherits Window {
                         set-caption-font-size(sz) => { root.set-caption-font-size(sz); }
                         toggle-minimize-to-tray => { root.toggle-minimize-to-tray(); }
                         toggle-history-enabled => { root.toggle-history-enabled(); }
+                        toggle-focus-mode => { root.toggle-focus-mode(); }
+                        set-break-interval(mins) => { root.set-break-interval(mins); }
+                        toggle-night-care => { root.toggle-night-care(); }
+                        toggle-chime-enabled => { root.toggle-chime-enabled(); }
                         dock-size-changed(w, h) => {
                             root.dock-width = w;
                             root.dock-height = h;
@@ -1139,11 +1331,21 @@ export component AppWindow inherits Window {
                 ab-start-ratio: root.ab-start-ratio;
                 ab-end-ratio: root.ab-end-ratio;
                 eq-preset-label: root.eq-preset-label;
+                audio-only: root.audio-only;
+                track-title: root.current-video.title;
+                track-channel: root.current-video.channel;
+                spectrum: root.spectrum;
+                speed-boost-active: root.speed-boost-active;
+                break-overlay-open: root.break-overlay-open;
+                break-summary-text: root.break-summary-text;
 
                 toggle-play => { root.toggle-play-pause(); }
                 toggle-mute => { root.toggle-mute(); }
                 set-volume(v) => { root.set-volume(v); }
                 cycle-speed => { root.cycle-speed(); }
+                boost-speed-start => { root.boost-speed-start(); }
+                boost-speed-end => { root.boost-speed-end(); }
+                dismiss-break(take-break) => { root.dismiss-break(take-break); }
                 toggle-loop => { root.toggle-loop(); }
                 cycle-ab-loop => { root.cycle-ab-loop(); }
                 cycle-eq-preset => { root.cycle-eq-preset(); }
@@ -1155,6 +1357,29 @@ export component AppWindow inherits Window {
                 scrub-hover(r) => { root.scrub-hover(r); }
                 play-next-now => { root.play-next-in-queue(); }
                 cancel-up-next => { root.cancel-up-next(); }
+            }
+
+            // Global Milestone / Dopamine Celebration Pill
+            if root.celebration-text != "": Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 22px;
+                width: Math.min(parent.width - 80px, Math.max(220px, cel-txt.preferred-width + 44px));
+                height: 38px;
+                border-radius: 19px;
+                background: #090e1ae8;
+                border-width: 1.5px;
+                border-color: Theme.accent;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.accent-soft;
+
+                cel-txt := Text {
+                    text: root.celebration-text;
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
 
             // Transparent click-away catcher only when user quick-tapped the Download button

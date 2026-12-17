@@ -4,6 +4,7 @@ import {
     ChapterData,
     CommentData,
     QueueItemData,
+    SpectrumData,
     SponsorSegmentData,
     StreamFormatData,
     VideoCardData,
@@ -40,12 +41,22 @@ export component PlayerStage inherits Rectangle {
     in property <float> ab-start-ratio: -1.0;
     in property <float> ab-end-ratio: -1.0;
     in property <string> eq-preset-label: "Flat";
+    in property <bool> audio-only: false;
+    in property <string> track-title: "";
+    in property <string> track-channel: "";
+    in property <SpectrumData> spectrum;
+    in property <bool> speed-boost-active: false;
+    in property <bool> break-overlay-open: false;
+    in property <string> break-summary-text: "";
     in property <length> stage-height: 520px;
 
     callback toggle-play();
     callback toggle-mute();
     callback set-volume(float);
     callback cycle-speed();
+    callback boost-speed-start();
+    callback boost-speed-end();
+    callback dismiss-break(bool);
     callback toggle-loop();
     callback cycle-ab-loop();
     callback cycle-eq-preset();
@@ -69,13 +80,16 @@ export component PlayerStage inherits Rectangle {
         || ab-ta.has-hover
         || eq-ta.has-hover
         || spd-ta.has-hover
+        || spd-boost-ta.has-hover
         || cc-ta.has-hover
         || th-hud-ta.has-hover
         || fs-hud-ta.has-hover;
 
     property <bool> hud-visible: !root.is-playing
+        || root.audio-only
         || root.player-status != ""
         || root.up-next-countdown > 0
+        || root.break-overlay-open
         || root.hud-controls-hovered
         || (!root.is-fullscreen && vp-ta.has-hover)
         || (root.is-fullscreen && vp-ta.has-hover && vp-ta.mouse-y > root.height - 136px);
@@ -90,13 +104,18 @@ export component PlayerStage inherits Rectangle {
     border-radius: root.is-fullscreen ? 0px : Theme.radius-lg;
     background: #000000;
     border-width: root.is-fullscreen ? 0px : 1px;
-    border-color: root.ambient-mode ? root.ambient-color.with-alpha(0.42) : Theme.border-hairline;
-    drop-shadow-blur: (root.ambient-mode && !root.is-fullscreen) ? 28px : 0px;
-    drop-shadow-color: (root.ambient-mode && !root.is-fullscreen) ? root.ambient-color.with-alpha(0.38) : transparent;
+    border-color: root.ambient-mode
+        ? root.ambient-color.with-alpha(0.40 + Math.min(0.45, root.spectrum.energy * 0.50))
+        : Theme.border-hairline;
+    drop-shadow-blur: (root.ambient-mode && !root.is-fullscreen) ? (26px + root.spectrum.energy * 24px) : 0px;
+    drop-shadow-color: (root.ambient-mode && !root.is-fullscreen)
+        ? root.ambient-color.with-alpha(0.32 + Math.min(0.36, root.spectrum.energy * 0.45))
+        : transparent;
     drop-shadow-offset-y: root.is-fullscreen ? 0px : 6px;
 
-    animate drop-shadow-color { duration: 360ms; easing: ease-out; }
-    animate border-color { duration: 360ms; easing: ease-out; }
+    animate drop-shadow-color { duration: 180ms; easing: ease-out; }
+    animate drop-shadow-blur { duration: 180ms; easing: ease-out; }
+    animate border-color { duration: 220ms; easing: ease-out; }
 
     Rectangle {
         width: 100%;
@@ -110,6 +129,104 @@ export component PlayerStage inherits Rectangle {
             height: 100%;
             source: root.video-frame;
             image-fit: contain;
+        }
+
+        // Calm Radio / Audio-Only Live 12-Band WASAPI Spectrum Visualizer
+        if root.audio-only: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(155deg, Theme.bg-window 0%, #090e18 55%, root.ambient-color.with-alpha(0.24 + root.spectrum.energy * 0.25) 100%);
+
+            VerticalLayout {
+                alignment: center;
+                padding-bottom: 58px;
+                spacing: 18px;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: 72px;
+                        height: 72px;
+                        border-radius: 36px;
+                        background: Theme.accent-soft;
+                        border-width: 2px;
+                        border-color: Theme.accent;
+                        drop-shadow-blur: 14px + root.spectrum.energy * 26px;
+                        drop-shadow-color: Theme.accent;
+
+                        Path {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 30px;
+                            height: 30px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 4 14 L 4 12 A 8 8 0 0 1 20 12 L 20 14 M 4 14 L 7 14 L 7 20 L 4 20 Z M 17 14 L 20 14 L 20 20 L 17 20 Z";
+                            stroke: #ffffff;
+                            stroke-width: 2px;
+                            fill: transparent;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 5px;
+                    padding-left: 36px;
+                    padding-right: 36px;
+
+                    Text {
+                        text: "RADIO MODE · AUDIO FIRST · EQ: " + root.eq-preset-label;
+                        color: Theme.accent;
+                        font-size: 11px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.track-title != "" ? root.track-title : "Listening in Calm Audio Mode";
+                        color: #ffffff;
+                        font-size: 17px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    if root.track-channel != "": Text {
+                        text: root.track-channel;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                // 12-Band Reactive Audio Spectrum Bars
+                HorizontalLayout {
+                    height: 86px;
+                    alignment: center;
+                    spacing: 7px;
+
+                    for b-val in [
+                        root.spectrum.b0, root.spectrum.b1, root.spectrum.b2, root.spectrum.b3,
+                        root.spectrum.b4, root.spectrum.b5, root.spectrum.b6, root.spectrum.b7,
+                        root.spectrum.b8, root.spectrum.b9, root.spectrum.b10, root.spectrum.b11,
+                    ]: Rectangle {
+                        width: 12px;
+                        height: 84px;
+                        background: transparent;
+
+                        Rectangle {
+                            x: 0px;
+                            y: parent.height - self.height;
+                            width: 100%;
+                            height: Math.max(8px, Math.min(82px, 8px + b-val * 74px));
+                            border-radius: 6px;
+                            background: @linear-gradient(180deg, #ffffff 0%, Theme.accent 45%, Theme.accent-soft 100%);
+                            animate height { duration: 75ms; easing: ease-out; }
+                        }
+                    }
+                }
+            }
         }
 
         // Click anywhere on the video frame to play/pause; auto-hides cursor in fullscreen; wheel adjusts volume in fullscreen
@@ -129,6 +246,25 @@ export component PlayerStage inherits Rectangle {
                     }
                 }
                 EventResult.reject
+            }
+        }
+
+        // 2x Hold Speed Boost Active Indicator
+        if root.speed-boost-active: Rectangle {
+            x: 18px;
+            y: 16px;
+            width: 146px;
+            height: 32px;
+            border-radius: 16px;
+            background: Theme.accent;
+
+            Text {
+                text: "2× Speed Boost";
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
 
@@ -255,6 +391,103 @@ export component PlayerStage inherits Rectangle {
                             font-weight: 600;
                             horizontal-alignment: center;
                             vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mindful Session Break & Wind-Down Overlay
+        if root.break-overlay-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #060911e8;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 16px;
+                width: Math.min(parent.width - 48px, 430px);
+                height: brk-col.preferred-height;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-elevated;
+                border-width: 1.5px;
+                border-color: Theme.accent;
+
+                brk-col := VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+                    alignment: center;
+
+                    Text {
+                        text: "MINDFUL BREAK REMINDER";
+                        color: Theme.accent;
+                        font-size: 11px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "Time for a quick stretch & eye rest";
+                        color: #ffffff;
+                        font-size: 17px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.break-summary-text;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 142px;
+                            height: 36px;
+                            border-radius: 9px;
+                            background: Theme.accent;
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.dismiss-break(true); }
+                            }
+                            Text {
+                                text: "Take 5m Break";
+                                color: #ffffff;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 144px;
+                            height: 36px;
+                            border-radius: 9px;
+                            background: #ffffff1a;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.dismiss-break(false); }
+                            }
+                            Text {
+                                text: "Continue Watching";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }
@@ -746,6 +979,37 @@ export component PlayerStage inherits Rectangle {
                                 text: root.speed-label;
                                 color: root.speed-label != "1×" ? Theme.accent : Theme.text-primary;
                                 font-size: 11px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Hold-to-2x Tactile Speed Boost Pill
+                        Rectangle {
+                            width: 52px;
+                            height: 30px;
+                            border-radius: 7px;
+                            background: root.speed-boost-active ? Theme.accent : (spd-boost-ta.has-hover ? #ffffff26 : #ffffff14);
+                            border-width: root.speed-boost-active ? 1px : 0px;
+                            border-color: Theme.accent;
+
+                            spd-boost-ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.boost-speed-start();
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.boost-speed-end();
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "2×Hold";
+                                color: root.speed-boost-active ? #ffffff : Theme.text-primary;
+                                font-size: 10px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -1467,6 +1731,7 @@ component WatchSidebar inherits VerticalLayout {
     in property <string> selected-audio-label: "Original";
     in property <[AudioTrackData]> audio-tracks;
     in property <[QueueItemData]> queue-items;
+    in property <string> queue-total-text: "";
     in property <[VideoCardData]> related-videos;
 
     callback select-quality(int);
@@ -1474,6 +1739,7 @@ component WatchSidebar inherits VerticalLayout {
     callback play-related(string);
     callback add-to-queue(string);
     callback remove-from-queue(int);
+    callback move-queue-item(int, int);
     callback clear-queue();
     callback play-next-in-queue();
 
@@ -1622,7 +1888,7 @@ component WatchSidebar inherits VerticalLayout {
             HorizontalLayout {
                 alignment: space-between;
                 Text {
-                    text: "Queue (" + root.queue-items.length + ")";
+                    text: "Queue (" + root.queue-items.length + ")" + (root.queue-total-text != "" ? " · " + root.queue-total-text : "");
                     color: Theme.text-primary;
                     font-size: 13px;
                     font-weight: 700;
@@ -1715,26 +1981,87 @@ component WatchSidebar inherits VerticalLayout {
                         }
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: 6px;
-                            background: qrem-ta.has-hover ? #ef444444 : #ffffff10;
-                            qrem-ta := TouchArea {
-                                width: 100%;
-                                height: 100%;
-                                mouse-cursor: pointer;
-                                clicked => { root.remove-from-queue(q-idx); }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: end;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 24px;
+                                border-radius: 6px;
+                                background: q-idx > 0 && qup-ta.has-hover ? #ffffff24 : #ffffff0e;
+                                qup-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: q-idx > 0 ? pointer : default;
+                                    clicked => {
+                                        if (q-idx > 0) {
+                                            root.move-queue-item(q-idx, -1);
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "↑";
+                                    color: q-idx > 0 ? Theme.text-primary : Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
-                            Text {
-                                text: "×";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 24px;
+                                border-radius: 6px;
+                                background: (q-idx + 1 < root.queue-items.length) && qdn-ta.has-hover ? #ffffff24 : #ffffff0e;
+                                qdn-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: (q-idx + 1 < root.queue-items.length) ? pointer : default;
+                                    clicked => {
+                                        if (q-idx + 1 < root.queue-items.length) {
+                                            root.move-queue-item(q-idx, 1);
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "↓";
+                                    color: (q-idx + 1 < root.queue-items.length) ? Theme.text-primary : Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: 6px;
+                                background: qrem-ta.has-hover ? #ef444444 : #ffffff10;
+                                qrem-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.remove-from-queue(q-idx); }
+                                }
+                                Text {
+                                    text: "×";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
@@ -1923,6 +2250,11 @@ export component VideoPlayerView inherits VerticalLayout {
     in property <string> sleep-timer-label: "";
     in property <string> eq-preset-label: "Flat";
     in property <length> available-width: 1352px;
+    in property <SpectrumData> spectrum;
+    in property <bool> speed-boost-active: false;
+    in property <bool> break-overlay-open: false;
+    in property <string> break-summary-text: "";
+    in property <string> queue-total-text: "";
 
     // Live Like / Dislike, Comments & Related
     in property <string> like-count-text: "";
@@ -1938,6 +2270,9 @@ export component VideoPlayerView inherits VerticalLayout {
     callback toggle-mute();
     callback set-volume(float);
     callback cycle-speed();
+    callback boost-speed-start();
+    callback boost-speed-end();
+    callback dismiss-break(bool);
     callback toggle-loop();
     callback cycle-ab-loop();
     callback cycle-sleep-timer();
@@ -1963,6 +2298,7 @@ export component VideoPlayerView inherits VerticalLayout {
     callback add-to-playlist();
     callback add-to-queue(string);
     callback remove-from-queue(int);
+    callback move-queue-item(int, int);
     callback clear-queue();
     callback play-next-in-queue();
     callback cancel-up-next();
@@ -2295,12 +2631,22 @@ export component VideoPlayerView inherits VerticalLayout {
             ab-start-ratio: root.ab-start-ratio;
             ab-end-ratio: root.ab-end-ratio;
             eq-preset-label: root.eq-preset-label;
+            audio-only: root.audio-only;
+            track-title: root.current-video.title;
+            track-channel: root.current-video.channel;
+            spectrum: root.spectrum;
+            speed-boost-active: root.speed-boost-active;
+            break-overlay-open: root.break-overlay-open;
+            break-summary-text: root.break-summary-text;
             stage-height: root.theater-stage-height;
 
             toggle-play => { root.toggle-play(); }
             toggle-mute => { root.toggle-mute(); }
             set-volume(v) => { root.set-volume(v); }
             cycle-speed => { root.cycle-speed(); }
+            boost-speed-start => { root.boost-speed-start(); }
+            boost-speed-end => { root.boost-speed-end(); }
+            dismiss-break(take-break) => { root.dismiss-break(take-break); }
             toggle-loop => { root.toggle-loop(); }
             cycle-ab-loop => { root.cycle-ab-loop(); }
             cycle-eq-preset => { root.cycle-eq-preset(); }
@@ -2360,6 +2706,7 @@ export component VideoPlayerView inherits VerticalLayout {
                         selected-audio-label: root.selected-audio-label;
                         audio-tracks: root.audio-tracks;
                         queue-items: root.queue-items;
+                        queue-total-text: root.queue-total-text;
                         related-videos: root.related-videos;
 
                         select-quality(itag) => { root.select-quality(itag); }
@@ -2367,6 +2714,7 @@ export component VideoPlayerView inherits VerticalLayout {
                         play-related(id) => { root.play-related(id); }
                         add-to-queue(id) => { root.add-to-queue(id); }
                         remove-from-queue(idx) => { root.remove-from-queue(idx); }
+                        move-queue-item(idx, delta) => { root.move-queue-item(idx, delta); }
                         clear-queue => { root.clear-queue(); }
                         play-next-in-queue => { root.play-next-in-queue(); }
                     }
@@ -2425,12 +2773,22 @@ export component VideoPlayerView inherits VerticalLayout {
                         ab-start-ratio: root.ab-start-ratio;
                         ab-end-ratio: root.ab-end-ratio;
                         eq-preset-label: root.eq-preset-label;
+                        audio-only: root.audio-only;
+                        track-title: root.current-video.title;
+                        track-channel: root.current-video.channel;
+                        spectrum: root.spectrum;
+                        speed-boost-active: root.speed-boost-active;
+                        break-overlay-open: root.break-overlay-open;
+                        break-summary-text: root.break-summary-text;
                         stage-height: root.normal-stage-height;
 
                         toggle-play => { root.toggle-play(); }
                         toggle-mute => { root.toggle-mute(); }
                         set-volume(v) => { root.set-volume(v); }
                         cycle-speed => { root.cycle-speed(); }
+                        boost-speed-start => { root.boost-speed-start(); }
+                        boost-speed-end => { root.boost-speed-end(); }
+                        dismiss-break(take-break) => { root.dismiss-break(take-break); }
                         toggle-loop => { root.toggle-loop(); }
                         cycle-ab-loop => { root.cycle-ab-loop(); }
                         cycle-eq-preset => { root.cycle-eq-preset(); }
@@ -2477,6 +2835,7 @@ export component VideoPlayerView inherits VerticalLayout {
                     selected-audio-label: root.selected-audio-label;
                     audio-tracks: root.audio-tracks;
                     queue-items: root.queue-items;
+                    queue-total-text: root.queue-total-text;
                     related-videos: root.related-videos;
 
                     select-quality(itag) => { root.select-quality(itag); }
@@ -2484,6 +2843,7 @@ export component VideoPlayerView inherits VerticalLayout {
                     play-related(id) => { root.play-related(id); }
                     add-to-queue(id) => { root.add-to-queue(id); }
                     remove-from-queue(idx) => { root.remove-from-queue(idx); }
+                    move-queue-item(idx, delta) => { root.move-queue-item(idx, delta); }
                     clear-queue => { root.clear-queue(); }
                     play-next-in-queue => { root.play-next-in-queue(); }
                 }

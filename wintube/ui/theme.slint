@@ -4,48 +4,65 @@ export global Theme {
     in-out property <int> preset-index: 1;
     in-out property <float> glass-alpha: 1.0;
     in-out property <string> vibrancy-mode: "mica";
+    in-out property <bool> night-care-active: false;
 
     out property <color> bg-window:
+        night-care-active ? #14100d :
         preset-index == 0 ? #0b0d13 :
         preset-index == 1 ? #0a101b :
         preset-index == 2 ? #000000 :
-                            #0f0d0c;
+        preset-index == 3 ? #0f0d0c :
+        preset-index == 4 ? #07120e :
+                            #120914;
 
     out property <color> surface-glass:
+        night-care-active ? #1d1814 :
         preset-index == 0 ? #151924 :
         preset-index == 1 ? #131c2b :
         preset-index == 2 ? #10111a :
-                            #1a1715;
+        preset-index == 3 ? #1a1715 :
+        preset-index == 4 ? #0e2019 :
+                            #1e1123;
 
     out property <color> surface-elevated:
+        night-care-active ? #29221c :
         preset-index == 0 ? #1f2536 :
         preset-index == 1 ? #1a2840 :
         preset-index == 2 ? #181a28 :
-                            #26221e;
+        preset-index == 3 ? #26221e :
+        preset-index == 4 ? #163026 :
+                            #2d1935;
 
     out property <color> dock-glass:
+        night-care-active ? #19140f96 :
         preset-index == 0 ? #11152096 :
         preset-index == 1 ? #0c172896 :
         preset-index == 2 ? #0c0d1696 :
-                            #19151296;
-    out property <color> border-hairline: #94c5ff1f;
-    out property <color> border-strong: #c8e2ff38;
+        preset-index == 3 ? #19151296 :
+        preset-index == 4 ? #091a1496 :
+                            #1a0d1e96;
+    out property <color> border-hairline: night-care-active ? #ffd8b022 : #94c5ff1f;
+    out property <color> border-strong: night-care-active ? #ffe4c440 : #c8e2ff38;
 
     out property <color> accent:
         preset-index == 0 ? #e50914 :
         preset-index == 1 ? #06b6d4 :
         preset-index == 2 ? #8b5cf6 :
-                            #f59e0b;
+        preset-index == 3 ? #f59e0b :
+        preset-index == 4 ? #10b981 :
+                            #ec4899;
 
     out property <color> accent-soft:
         preset-index == 0 ? #e5091433 :
         preset-index == 1 ? #06b6d433 :
         preset-index == 2 ? #8b5cf638 :
-                            #f59e0b33;
+        preset-index == 3 ? #f59e0b33 :
+        preset-index == 4 ? #10b98133 :
+                            #ec489933;
 
-    out property <color> text-primary: #f8fafc;
-    out property <color> text-secondary: #94a3b8;
-    out property <color> text-muted: #64748b;
+    out property <color> text-primary: night-care-active ? #f5eadc : #f8fafc;
+    out property <color> text-secondary: night-care-active ? #c4b5a3 : #94a3b8;
+    out property <color> text-muted: night-care-active ? #8c7d6b : #64748b;
 
     out property <length> radius-sm: 8px;
     out property <length> radius-md: 14px;
