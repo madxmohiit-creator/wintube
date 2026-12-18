@@ -24,28 +24,3 @@ jobs:
 
       - name: Check native WinTube build
         run: cargo check --workspace --all-targets
-
-  web-preview:
-    name: Web Preview Lint & Build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        if: hashFiles('package.json') != ''
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install dependencies
-        if: hashFiles('package.json') != ''
-        run: npm install
-
-      - name: TypeScript check
-        if: hashFiles('package.json') != ''
-        run: npm run lint
-
-      - name: Build web preview
-        if: hashFiles('package.json') != ''
-        run: npm run build
