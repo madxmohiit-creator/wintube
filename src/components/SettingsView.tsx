@@ -8,16 +8,25 @@ import {
   Monitor,
   Palette,
   Play,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Shield,
   Sliders,
+  Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { THEME_PRESETS } from '../data/themes';
-import type { AppSettings, ThemeConfig } from '../types';
+import type {
+  AppSettings,
+  DefaultDownloadQuality,
+  ThemeConfig,
+  UpdateCheckState,
+} from '../types';
 
-type SettingsSection = 'playback' | 'appearance' | 'dock' | 'system' | 'privacy';
+type SettingsSection = 'playback' | 'qol' | 'appearance' | 'dock' | 'system' | 'privacy';
 
 interface SettingsViewProps {
   config: ThemeConfig;
@@ -33,6 +42,9 @@ interface SettingsViewProps {
   onClearMediaCache: () => void;
   onExportBackup: () => void;
   onImportBackup: (rawJson: string) => void;
+  onImportSubscriptions: (rawText: string, fileName: string) => void;
+  updateState: UpdateCheckState;
+  onCheckUpdates: () => void;
   onResetAllSettings: () => void;
   onOpenShortcuts: () => void;
   statusMessage: string | null;
@@ -45,6 +57,7 @@ const SECTIONS: Array<{
   icon: typeof Play;
 }> = [
   { id: 'playback', label: 'Playback & Player', subtitle: 'SponsorBlock, Resume, Captions', icon: Play },
+  { id: 'qol', label: 'Quality of Life', subtitle: 'Enable or disable extra features', icon: Sparkles },
   { id: 'appearance', label: 'Appearance', subtitle: 'Themes, Mica & Acrylic glass', icon: Palette },
   { id: 'dock', label: 'Floating Dock', subtitle: 'Length, thickness & presets', icon: Dock },
   { id: 'system', label: 'System & Tray', subtitle: 'Tray minimize & media keys', icon: Monitor },
@@ -143,13 +156,19 @@ export function SettingsView({
   onClearMediaCache,
   onExportBackup,
   onImportBackup,
+  onImportSubscriptions,
+  updateState,
+  onCheckUpdates,
   onResetAllSettings,
   onOpenShortcuts,
   statusMessage,
 }: SettingsViewProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection>('playback');
   const [dirInput, setDirInput] = useState(settings.downloadDir);
+  const [muteChannelInput, setMuteChannelInput] = useState('');
+  const [keywordInput, setKeywordInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const subsImportRef = useRef<HTMLInputElement>(null);
 
   const handleSaveDownloadDir = () => {
     const trimmed = dirInput.trim();
@@ -945,6 +964,503 @@ export function SettingsView({
                     <span>Reset to Defaults</span>
                   </button>
                 </div>
+              </div>
+            </section>
+          )}
+
+          {activeSection === 'qol' && (
+            <section className="space-y-5">
+              <div>
+                <h2 className="font-display text-lg font-bold text-white">Quality of Life</h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Enable or disable each desktop quality-of-life feature individually. Changes apply immediately and save locally.
+                </p>
+              </div>
+
+              {/* Group 1: Playback & Viewing */}
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Playback &amp; Viewing
+                </h3>
+
+                <SettingToggleRow
+                  title="Hold-to-Boost Speed (2×)"
+                  description="Hold Space or left-click on the video stage to jump to 2× speed temporarily, then snap back on release."
+                  badge={settings.holdBoostEnabled ? 'On' : 'Off'}
+                  checked={settings.holdBoostEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ holdBoostEnabled: !settings.holdBoostEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Double-Click Edges to Seek"
+                  description="Double-click the left or right third of the video to jump -10s / +10s with a ripple badge. Center still toggles fullscreen."
+                  badge={settings.doubleClickSeekEnabled ? 'On' : 'Off'}
+                  checked={settings.doubleClickSeekEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ doubleClickSeekEnabled: !settings.doubleClickSeekEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Arrow Key Volume, Scroll Wheel & 0–9 Jump"
+                  description="Use ↑/↓ or mouse wheel over the player for ±5% volume steps, and press 0–9 to jump to 0%–90% of the video."
+                  badge={settings.arrowVolumeEnabled ? 'On' : 'Off'}
+                  checked={settings.arrowVolumeEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ arrowVolumeEnabled: !settings.arrowVolumeEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Timestamped Note Bookmarks"
+                  description="Shows a quick note card under the player so you can drop clickable timestamps and short labels at any moment."
+                  badge={settings.timestampNotesEnabled ? 'On' : 'Off'}
+                  checked={settings.timestampNotesEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ timestampNotesEnabled: !settings.timestampNotesEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Auto-Pause on Hide / Unplug"
+                  description="Automatically pauses playback when the window is hidden/locked or when an audio output device disconnects."
+                  badge={settings.autoPauseHiddenEnabled ? 'On' : 'Off'}
+                  checked={settings.autoPauseHiddenEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ autoPauseHiddenEnabled: !settings.autoPauseHiddenEnabled })
+                  }
+                />
+              </div>
+
+              {/* Group 2: Discovery, Search & Library */}
+              <div className="space-y-2.5 pt-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Discovery, Search &amp; Library
+                </h3>
+
+                <SettingToggleRow
+                  title="One-Click Watch Later Button"
+                  description="Adds a quick Watch Later clock icon on video card thumbnails and inside the context menu, saved to a built-in Watch Later playlist."
+                  badge={settings.watchLaterEnabled ? 'On' : 'Off'}
+                  checked={settings.watchLaterEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ watchLaterEnabled: !settings.watchLaterEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Hide Already-Watched Videos"
+                  description="Filters out videos already in your local watch history from Home, Search, and Channel grids."
+                  badge={settings.hideWatchedEnabled ? 'On' : 'Off'}
+                  checked={settings.hideWatchedEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ hideWatchedEnabled: !settings.hideWatchedEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Channel Mute & Keyword Filtering"
+                  description="Hides muted channels and videos matching blocked keywords from Home, Search, and Channel feeds."
+                  badge={settings.channelFilterEnabled ? 'On' : 'Off'}
+                  checked={settings.channelFilterEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ channelFilterEnabled: !settings.channelFilterEnabled })
+                  }
+                />
+
+                {settings.channelFilterEnabled && (
+                  <div className="glass-panel rounded-2xl p-4 space-y-4">
+                    <div className="space-y-2">
+                      <div className="text-xs font-bold text-white">Muted Channels</div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const val = muteChannelInput.trim();
+                          if (!val) return;
+                          if (
+                            !settings.mutedChannels.some(
+                              (c) => c.toLowerCase() === val.toLowerCase()
+                            )
+                          ) {
+                            onUpdateSettings({ mutedChannels: [...settings.mutedChannels, val] });
+                          }
+                          setMuteChannelInput('');
+                        }}
+                        className="flex gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={muteChannelInput}
+                          onChange={(e) => setMuteChannelInput(e.target.value)}
+                          placeholder="Channel name to mute…"
+                          className="glass-panel flex-1 rounded-xl px-3 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                          style={{ backgroundColor: 'var(--at-accent)' }}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Mute</span>
+                        </button>
+                      </form>
+                      {settings.mutedChannels.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {settings.mutedChannels.map((ch) => (
+                            <span
+                              key={ch}
+                              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 pl-2.5 pr-1 py-0.5 text-[11px] text-slate-200"
+                            >
+                              <span>{ch}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSettings({
+                                    mutedChannels: settings.mutedChannels.filter((c) => c !== ch),
+                                  })
+                                }
+                                className="rounded-full p-0.5 hover:bg-rose-500/30 hover:text-white cursor-pointer"
+                                aria-label={`Unmute ${ch}`}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-white/10 pt-3 space-y-2">
+                      <div className="text-xs font-bold text-white">Blocked Title Keywords</div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const val = keywordInput.trim();
+                          if (!val) return;
+                          if (
+                            !settings.filteredKeywords.some(
+                              (k) => k.toLowerCase() === val.toLowerCase()
+                            )
+                          ) {
+                            onUpdateSettings({
+                              filteredKeywords: [...settings.filteredKeywords, val],
+                            });
+                          }
+                          setKeywordInput('');
+                        }}
+                        className="flex gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={keywordInput}
+                          onChange={(e) => setKeywordInput(e.target.value)}
+                          placeholder='e.g. "reaction", "compilation"…'
+                          className="glass-panel flex-1 rounded-xl px-3 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                          style={{ backgroundColor: 'var(--at-accent)' }}
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Block</span>
+                        </button>
+                      </form>
+                      {settings.filteredKeywords.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {settings.filteredKeywords.map((kw) => (
+                            <span
+                              key={kw}
+                              className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/5 pl-2.5 pr-1 py-0.5 text-[11px] text-slate-200"
+                            >
+                              <span>{kw}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSettings({
+                                    filteredKeywords: settings.filteredKeywords.filter(
+                                      (k) => k !== kw
+                                    ),
+                                  })
+                                }
+                                className="rounded-full p-0.5 hover:bg-rose-500/30 hover:text-white cursor-pointer"
+                                aria-label={`Remove keyword ${kw}`}
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <SettingToggleRow
+                  title="Import YouTube Subscriptions (CSV / JSON)"
+                  description="Enables importing subscriptions from Google Takeout subscriptions.csv or NewPipe JSON right into your local private feed."
+                  badge={settings.importSubscriptionsEnabled ? 'On' : 'Off'}
+                  checked={settings.importSubscriptionsEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({
+                      importSubscriptionsEnabled: !settings.importSubscriptionsEnabled,
+                    })
+                  }
+                />
+
+                {settings.importSubscriptionsEnabled && (
+                  <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+                    <div className="text-xs text-slate-300">
+                      Currently following{' '}
+                      <span className="font-bold text-white">{subscriptionsCount}</span> local channels.
+                    </div>
+                    <input
+                      ref={subsImportRef}
+                      type="file"
+                      accept=".csv,.json,text/csv,application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        void file.text().then((txt) => onImportSubscriptions(txt, file.name));
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => subsImportRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--at-accent-soft)',
+                        borderColor: 'var(--at-accent)',
+                      }}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Import CSV / JSON</span>
+                    </button>
+                  </div>
+                )}
+
+                <SettingToggleRow
+                  title="Playlist Search, Sort & Shuffle"
+                  description="Shows search filtering, sorting options, and Shuffle Play inside the Playlists view."
+                  badge={settings.playlistToolsEnabled ? 'On' : 'Off'}
+                  checked={settings.playlistToolsEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ playlistToolsEnabled: !settings.playlistToolsEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Persist Queue Across Restarts"
+                  description="Saves your active Up Next queue and last-played video locally so your session stays ready when reopening WinTube."
+                  badge={settings.persistQueueEnabled ? 'On' : 'Off'}
+                  checked={settings.persistQueueEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ persistQueueEnabled: !settings.persistQueueEnabled })
+                  }
+                />
+              </div>
+
+              {/* Group 3: Downloads & Desktop Integration */}
+              <div className="space-y-2.5 pt-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Downloads &amp; Desktop Integration
+                </h3>
+
+                <SettingToggleRow
+                  title="Smart Download Naming & Default Quality"
+                  description="Applies your chosen default download quality and filename template ({channel}, {title}, {quality}) to new downloads."
+                  badge={settings.smartNamingEnabled ? 'On' : 'Off'}
+                  checked={settings.smartNamingEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ smartNamingEnabled: !settings.smartNamingEnabled })
+                  }
+                />
+
+                {settings.smartNamingEnabled && (
+                  <div className="glass-panel grid grid-cols-1 gap-3 rounded-2xl p-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-white">Default Quality</label>
+                      <select
+                        value={settings.defaultDownloadQuality}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            defaultDownloadQuality: e.target.value as DefaultDownloadQuality,
+                          })
+                        }
+                        className="glass-panel w-full rounded-xl px-3 py-2 text-xs text-white focus:outline-none cursor-pointer"
+                      >
+                        {(['2160p', '1080p', '720p', '480p', 'Audio M4A'] as const).map((q) => (
+                          <option key={q} value={q} className="bg-slate-900">
+                            {q}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-white">Filename Template</label>
+                      <input
+                        type="text"
+                        value={settings.filenameTemplate}
+                        onChange={(e) => onUpdateSettings({ filenameTemplate: e.target.value })}
+                        placeholder="{channel} - {title} [{quality}]"
+                        className="glass-panel w-full rounded-xl px-3 py-2 font-mono text-xs text-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <SettingToggleRow
+                  title="Download Concurrency & Bandwidth Cap"
+                  description="Limits how many downloads run simultaneously (1–3) and optionally caps total download speed."
+                  badge={settings.downloadLimitsEnabled ? 'On' : 'Off'}
+                  checked={settings.downloadLimitsEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ downloadLimitsEnabled: !settings.downloadLimitsEnabled })
+                  }
+                />
+
+                {settings.downloadLimitsEnabled && (
+                  <div className="glass-panel grid grid-cols-1 gap-4 rounded-2xl p-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold text-white">Max Concurrent Downloads</div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {([1, 2, 3] as const).map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => onUpdateSettings({ maxConcurrentDownloads: n })}
+                            className={`rounded-lg border py-1.5 text-xs font-bold text-white cursor-pointer ${
+                              settings.maxConcurrentDownloads === n
+                                ? ''
+                                : 'border-white/10 bg-white/5 hover:bg-white/15'
+                            }`}
+                            style={
+                              settings.maxConcurrentDownloads === n
+                                ? {
+                                    backgroundColor: 'var(--at-accent)',
+                                    borderColor: 'var(--at-accent)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold text-white">Bandwidth Cap</div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[0, 5, 10, 20].map((cap) => (
+                          <button
+                            key={cap}
+                            type="button"
+                            onClick={() => onUpdateSettings({ bandwidthCapMbps: cap })}
+                            className={`rounded-lg border py-1.5 text-[11px] font-bold text-white cursor-pointer ${
+                              settings.bandwidthCapMbps === cap
+                                ? ''
+                                : 'border-white/10 bg-white/5 hover:bg-white/15'
+                            }`}
+                            style={
+                              settings.bandwidthCapMbps === cap
+                                ? {
+                                    backgroundColor: 'var(--at-accent)',
+                                    borderColor: 'var(--at-accent)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            {cap === 0 ? 'Max' : `${cap} MB/s`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <SettingToggleRow
+                  title="Clipboard Link Watcher"
+                  description="When focusing the window, checks for a copied YouTube URL and shows a quick Play / Queue / Download toast (browser permission required)."
+                  badge={settings.clipboardWatcherEnabled ? 'On' : 'Off'}
+                  checked={settings.clipboardWatcherEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({
+                      clipboardWatcherEnabled: !settings.clipboardWatcherEnabled,
+                    })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Right-Click Card Context Menu"
+                  description="Enables quick actions when right-clicking any video card: Play in PiP, Queue, Watch Later, Mute Channel, Copy Link, and Download."
+                  badge={settings.contextMenuEnabled ? 'On' : 'Off'}
+                  checked={settings.contextMenuEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ contextMenuEnabled: !settings.contextMenuEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="Command Palette (Ctrl+K)"
+                  description="Press Ctrl+K anywhere to jump between views, search YouTube, switch themes/EQ, or toggle Hide Watched."
+                  badge={settings.commandPaletteEnabled ? 'On' : 'Off'}
+                  checked={settings.commandPaletteEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ commandPaletteEnabled: !settings.commandPaletteEnabled })
+                  }
+                />
+
+                <SettingToggleRow
+                  title="GitHub Release Update Checker"
+                  description="Checks GitHub Releases for a newer WinTube build and shows whether an update is ready."
+                  badge={settings.updateCheckerEnabled ? 'On' : 'Off'}
+                  checked={settings.updateCheckerEnabled}
+                  onToggle={() =>
+                    onUpdateSettings({ updateCheckerEnabled: !settings.updateCheckerEnabled })
+                  }
+                />
+
+                {settings.updateCheckerEnabled && (
+                  <div className="glass-panel rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-white">
+                          Current version: v{updateState.currentVersion}
+                        </div>
+                        {updateState.message && (
+                          <p className="text-[11px] text-slate-400">{updateState.message}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onCheckUpdates}
+                        disabled={updateState.status === 'checking'}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            updateState.status === 'checking' ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {updateState.status === 'checking' ? 'Checking…' : 'Check for Updates'}
+                        </span>
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={settings.updateRepo}
+                      onChange={(e) => onUpdateSettings({ updateRepo: e.target.value })}
+                      placeholder="GitHub repository (e.g. owner/WinTube)"
+                      className="glass-panel w-full rounded-xl px-3 py-2 font-mono text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                    />
+                  </div>
+                )}
               </div>
             </section>
           )}

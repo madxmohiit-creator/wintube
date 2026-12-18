@@ -6,6 +6,9 @@ import type { VideoItem } from '../types';
 interface FloatingPipWindowProps {
   video: VideoItem;
   isPlaying: boolean;
+  isMuted?: boolean;
+  playbackRate?: number;
+  volume?: number;
   currentTime: number;
   offlineMode: boolean;
   onTogglePlay: () => void;
@@ -26,6 +29,9 @@ const PIP_SIZES: Record<PipSizeKey, { width: number; height: number; next: PipSi
 export function FloatingPipWindow({
   video,
   isPlaying,
+  isMuted = false,
+  playbackRate = 1,
+  volume = 1,
   currentTime,
   offlineMode,
   onTogglePlay,
@@ -38,6 +44,22 @@ export function FloatingPipWindow({
   const [pipPlaying, setPipPlaying] = useState(isPlaying);
   const [sizeKey, setSizeKey] = useState<PipSizeKey>('M');
   const [isDragging, setIsDragging] = useState(false);
+  const [embedStartSec, setEmbedStartSec] = useState(() => Math.floor(currentTime));
+  const lastVideoIdRef = useRef(video.id);
+
+  useEffect(() => {
+    if (lastVideoIdRef.current !== video.id) {
+      lastVideoIdRef.current = video.id;
+      setEmbedStartSec(Math.floor(currentTime));
+    }
+  }, [video.id, currentTime]);
+
+  const postPipCmd = useCallback((func: string, args: unknown[] = []) => {
+    iframeRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: 'command', func, args }),
+      '*'
+    );
+  }, []);
 
   const dims = PIP_SIZES[sizeKey];
   const margin = 20;
@@ -86,7 +108,22 @@ export function FloatingPipWindow({
 
   useEffect(() => {
     setPipPlaying(isPlaying);
-  }, [isPlaying, video.id]);
+    if (!offlineMode) {
+      postPipCmd(isPlaying ? 'playVideo' : 'pauseVideo');
+    }
+  }, [isPlaying, video.id, offlineMode, postPipCmd]);
+
+  useEffect(() => {
+    if (!offlineMode) postPipCmd(isMuted ? 'mute' : 'unMute');
+  }, [isMuted, offlineMode, postPipCmd]);
+
+  useEffect(() => {
+    if (!offlineMode) postPipCmd('setVolume', [Math.round(Math.min(1, Math.max(0, volume)) * 100)]);
+  }, [volume, offlineMode, postPipCmd]);
+
+  useEffect(() => {
+    if (!offlineMode) postPipCmd('setPlaybackRate', [playbackRate]);
+  }, [playbackRate, offlineMode, postPipCmd]);
 
   useEffect(() => {
     setPos((prev) => clampPos(prev.x, prev.y, dims.width, dims.height));
@@ -183,9 +220,16 @@ export function FloatingPipWindow({
             key={video.id}
             src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=${
               isPlaying ? 1 : 0
-            }&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1&playsinline=1&enablejsapi=1`}
+            }&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1&playsinline=1&enablejsapi=1&mute=${
+              isMuted ? 1 : 0
+            }${embedStartSec > 0 ? `&start=${embedStartSec}` : ''}`}
             title={`PiP: ${video.title}`}
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            onLoad={() => {
+              postPipCmd('setVolume', [Math.round(Math.min(1, Math.max(0, volume)) * 100)]);
+              postPipCmd('setPlaybackRate', [playbackRate]);
+              postPipCmd(isMuted ? 'mute' : 'unMute');
+            }}
             className="pointer-events-none h-full w-full border-0"
           />
         ) : (

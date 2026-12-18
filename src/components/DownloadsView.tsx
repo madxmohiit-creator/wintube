@@ -13,6 +13,12 @@ import type { DownloadTask, VideoItem } from '../types';
 interface DownloadsViewProps {
   downloads: DownloadTask[];
   downloadDir: string;
+  smartNamingEnabled: boolean;
+  defaultQuality: string;
+  filenameTemplate: string;
+  downloadLimitsEnabled: boolean;
+  maxConcurrent: number;
+  bandwidthCapMbps: number;
   onTogglePause: (id: string) => void;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
@@ -22,6 +28,12 @@ interface DownloadsViewProps {
 export function DownloadsView({
   downloads,
   downloadDir,
+  smartNamingEnabled,
+  defaultQuality,
+  filenameTemplate,
+  downloadLimitsEnabled,
+  maxConcurrent,
+  bandwidthCapMbps,
   onTogglePause,
   onRetry,
   onRemove,
@@ -51,6 +63,10 @@ export function DownloadsView({
           </h1>
           <p className="mt-1 font-mono text-[11px] text-slate-400">
             Save location: {downloadDir}
+            {smartNamingEnabled ? ` · Default: ${defaultQuality} · ${filenameTemplate}` : ''}
+            {downloadLimitsEnabled
+              ? ` · Max ${maxConcurrent} active${bandwidthCapMbps > 0 ? ` · Cap ${bandwidthCapMbps} MB/s` : ''}`
+              : ''}
           </p>
         </div>
 
@@ -204,7 +220,9 @@ export function DownloadsView({
                           ? 'Download interrupted — click Retry'
                           : isPaused
                             ? 'Paused — Byte range checkpoint saved'
-                            : 'Downloading adaptive InnerTube chunks...'}
+                            : task.status === 'queued'
+                              ? 'Queued — Waiting for open download slot'
+                              : 'Downloading adaptive InnerTube chunks...'}
                     </span>
                     <span className="font-mono tabular-nums text-slate-300">
                       {Math.round(task.progress)}%

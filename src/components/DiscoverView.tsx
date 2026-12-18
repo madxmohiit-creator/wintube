@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, Clipboard, ListPlus, RefreshCw, Search, WifiOff } from 'lucide-react';
+import { Bookmark, Clipboard, Clock, EyeOff, ListPlus, RefreshCw, Search, WifiOff } from 'lucide-react';
 import type { VideoItem } from '../types';
 import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
@@ -10,6 +10,13 @@ interface DiscoverViewProps {
   topic: string;
   offlineVideos: VideoItem[];
   offlineMode: boolean;
+  watchLaterEnabled: boolean;
+  watchLaterIds: Set<string>;
+  hideWatchedEnabled: boolean;
+  hiddenCount: number;
+  onToggleWatchLater: (video: VideoItem) => void;
+  onToggleHideWatched: () => void;
+  onCardContextMenu: (e: React.MouseEvent, video: VideoItem) => void;
   onSelectTopic: (topic: string) => void;
   onRefresh: () => void;
   onPlayVideo: (video: VideoItem) => void;
@@ -39,6 +46,13 @@ export function DiscoverView({
   topic,
   offlineVideos,
   offlineMode,
+  watchLaterEnabled,
+  watchLaterIds,
+  hideWatchedEnabled,
+  hiddenCount,
+  onToggleWatchLater,
+  onToggleHideWatched,
+  onCardContextMenu,
   onSelectTopic,
   onRefresh,
   onPlayVideo,
@@ -118,6 +132,25 @@ export function DiscoverView({
 
           {!offlineMode && (
             <>
+              {topic !== 'history' && (
+                <button
+                  type="button"
+                  onClick={onToggleHideWatched}
+                  className={`glass-panel inline-flex items-center gap-1 rounded-[10px] border px-2.5 py-2 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                    hideWatchedEnabled ? 'text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  style={
+                    hideWatchedEnabled
+                      ? { backgroundColor: 'var(--at-accent-soft)', borderColor: 'var(--at-accent)' }
+                      : undefined
+                  }
+                  title={hideWatchedEnabled ? 'Showing unwatched only (click to show all)' : 'Hide already-watched videos'}
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  {hiddenCount > 0 && <span className="font-mono tabular-nums">{hiddenCount}</span>}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onPasteLink}
@@ -173,34 +206,61 @@ export function DiscoverView({
         <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
           {displayed.map((video) => {
             const isOffline = offlineSet.has(video.id);
+            const inWatchLater = watchLaterIds.has(video.id);
             return (
               <article
                 key={video.id}
+                onContextMenu={(e) => onCardContextMenu(e, video)}
                 className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-all duration-150 hover:-translate-y-0.5 hover:shadow-xl"
               >
-                <button
-                  type="button"
-                  onClick={() => onPlayVideo(video)}
-                  className="relative aspect-video w-full overflow-hidden bg-slate-950 text-left cursor-pointer"
-                >
-                  <img
-                    src={video.thumbnailUrl}
-                    alt={video.title}
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                  />
+                <div className="relative aspect-video w-full overflow-hidden bg-slate-950">
+                  <button
+                    type="button"
+                    onClick={() => onPlayVideo(video)}
+                    className="h-full w-full text-left cursor-pointer"
+                  >
+                    <img
+                      src={video.thumbnailUrl}
+                      alt={video.title}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                    />
+                  </button>
+                  {watchLaterEnabled && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatchLater(video);
+                      }}
+                      title={inWatchLater ? 'Remove from Watch Later' : 'Save to Watch Later'}
+                      aria-label={inWatchLater ? 'Remove from Watch Later' : 'Save to Watch Later'}
+                      className={`absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-md transition-opacity cursor-pointer ${
+                        inWatchLater
+                          ? 'opacity-100 text-white'
+                          : 'opacity-0 group-hover:opacity-100 border-white/20 bg-black/70 text-slate-100 hover:bg-black/90'
+                      }`}
+                      style={
+                        inWatchLater
+                          ? { backgroundColor: 'var(--at-accent)', borderColor: 'var(--at-accent)' }
+                          : undefined
+                      }
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {video.duration && (
-                    <span className="absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-white">
+                    <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-white">
                       {video.duration}
                     </span>
                   )}
                   {isOffline && (
-                    <span className="absolute bottom-2 left-2 rounded-md bg-emerald-950/90 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                    <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-emerald-950/90 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
                       Offline
                     </span>
                   )}
-                </button>
+                </div>
 
                 <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
                   <button

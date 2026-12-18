@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,6 +9,8 @@ import {
   ListVideo,
   Music2,
   Play,
+  Search,
+  Shuffle,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +19,7 @@ import type { Playlist, VideoItem } from '../types';
 interface PlaylistsViewProps {
   playlists: Playlist[];
   videoLookup: Map<string, VideoItem>;
+  playlistToolsEnabled: boolean;
   onCreatePlaylist: (name: string, description: string) => void;
   onRenamePlaylist: (id: string, name: string) => void;
   onDeletePlaylist: (id: string) => void;
@@ -30,6 +33,7 @@ interface PlaylistsViewProps {
 export function PlaylistsView({
   playlists,
   videoLookup,
+  playlistToolsEnabled,
   onCreatePlaylist,
   onRenamePlaylist,
   onDeletePlaylist,
@@ -44,15 +48,51 @@ export function PlaylistsView({
   const [newDesc, setNewDesc] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [filterText, setFilterText] = useState('');
+  const [sortBy, setSortBy] = useState<'manual' | 'az' | 'shortest' | 'reverse'>('manual');
 
   const activePlaylist =
     playlists.find((p) => p.id === selectedId) ?? playlists[0] ?? null;
 
-  const activeVideos = activePlaylist
-    ? activePlaylist.videoIds
-        .map((id) => videoLookup.get(id))
-        .filter((v): v is VideoItem => Boolean(v))
-    : [];
+  const activeVideos = useMemo(() => {
+    const raw = activePlaylist
+      ? activePlaylist.videoIds
+          .map((id) => videoLookup.get(id))
+          .filter((v): v is VideoItem => Boolean(v))
+      : [];
+    if (!playlistToolsEnabled) return raw;
+
+    const q = filterText.trim().toLowerCase();
+    const filtered = q
+      ? raw.filter(
+          (v) =>
+            v.title.toLowerCase().includes(q) || v.channel.toLowerCase().includes(q)
+        )
+      : raw;
+
+    if (sortBy === 'az') {
+      return [...filtered].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    if (sortBy === 'shortest') {
+      return [...filtered].sort(
+        (a, b) => (a.durationSeconds || 0) - (b.durationSeconds || 0)
+      );
+    }
+    if (sortBy === 'reverse') {
+      return [...filtered].reverse();
+    }
+    return filtered;
+  }, [activePlaylist, videoLookup, playlistToolsEnabled, filterText, sortBy]);
+
+  const handleShufflePlay = () => {
+    if (activeVideos.length === 0) return;
+    const shuffled = [...activeVideos];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    onPlayPlaylist(shuffled);
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,6 +274,18 @@ export function PlaylistsView({
                     <span>Save Audio</span>
                   </button>
 
+                  {playlistToolsEnabled && (
+                    <button
+                      type="button"
+                      disabled={activeVideos.length === 0}
+                      onClick={handleShufflePlay}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.07] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Shuffle className="h-3.5 w-3.5" />
+                      <span>Shuffle</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={activeVideos.length === 0}
@@ -246,6 +298,34 @@ export function PlaylistsView({
                   </button>
                 </div>
               </div>
+
+              {playlistToolsEnabled && activePlaylist.videoIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={filterText}
+                      onChange={(e) => setFilterText(e.target.value)}
+                      placeholder="Filter playlist by title or channel…"
+                      className="glass-panel w-full rounded-xl py-2 pl-8 pr-3 text-xs text-white placeholder:text-slate-400 focus:border-white/25 focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={sortBy}
+                    onChange={(e) =>
+                      setSortBy(e.target.value as 'manual' | 'az' | 'shortest' | 'reverse')
+                    }
+                    aria-label="Sort playlist"
+                    className="glass-panel rounded-xl px-3 py-2 text-xs text-white focus:outline-none cursor-pointer"
+                  >
+                    <option value="manual" className="bg-slate-900">Sort: Manual Order</option>
+                    <option value="reverse" className="bg-slate-900">Sort: Newest Added</option>
+                    <option value="az" className="bg-slate-900">Sort: Title (A–Z)</option>
+                    <option value="shortest" className="bg-slate-900">Sort: Shortest First</option>
+                  </select>
+                </div>
+              )}
 
               {activeVideos.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">

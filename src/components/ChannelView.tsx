@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Bookmark, Check, ListPlus, Plus, RefreshCw, Tv } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, Clock, ListPlus, Plus, RefreshCw, Tv } from 'lucide-react';
 import type { ChannelProfile, VideoItem } from '../types';
 import { HoldSlideDownloadButton } from './HoldSlideDownloadButton';
 
 interface ChannelViewProps {
   channelQuery: string;
+  watchLaterEnabled: boolean;
+  watchLaterIds: Set<string>;
+  filterVideo: (video: VideoItem) => boolean;
+  onToggleWatchLater: (video: VideoItem) => void;
+  onCardContextMenu: (e: React.MouseEvent, video: VideoItem) => void;
   isSubscribed: (channelKey: string) => boolean;
   onToggleSubscribe: (channel: {
     id: string;
@@ -22,6 +27,11 @@ interface ChannelViewProps {
 
 export function ChannelView({
   channelQuery,
+  watchLaterEnabled,
+  watchLaterIds,
+  filterVideo,
+  onToggleWatchLater,
+  onCardContextMenu,
   isSubscribed,
   onToggleSubscribe,
   onBack,
@@ -202,29 +212,56 @@ export function ChannelView({
         </div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
-          {videos.map((video) => (
+          {videos.filter(filterVideo).map((video) => {
+            const inWatchLater = watchLaterIds.has(video.id);
+            return (
             <article
               key={video.id}
+              onContextMenu={(e) => onCardContextMenu(e, video)}
               className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-transform duration-150 hover:-translate-y-0.5"
             >
-              <button
-                type="button"
-                onClick={() => onPlayVideo(video, videos)}
-                className="relative aspect-video w-full overflow-hidden bg-slate-950 text-left cursor-pointer"
-              >
-                <img
-                  src={video.thumbnailUrl}
-                  alt={video.title}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                />
+              <div className="relative aspect-video w-full overflow-hidden bg-slate-950">
+                <button
+                  type="button"
+                  onClick={() => onPlayVideo(video, videos)}
+                  className="h-full w-full text-left cursor-pointer"
+                >
+                  <img
+                    src={video.thumbnailUrl}
+                    alt={video.title}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                  />
+                </button>
+                {watchLaterEnabled && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleWatchLater(video);
+                    }}
+                    title={inWatchLater ? 'Remove from Watch Later' : 'Save to Watch Later'}
+                    className={`absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-md transition-opacity cursor-pointer ${
+                      inWatchLater
+                        ? 'opacity-100 text-white'
+                        : 'opacity-0 group-hover:opacity-100 border-white/20 bg-black/70 text-slate-100 hover:bg-black/90'
+                    }`}
+                    style={
+                      inWatchLater
+                        ? { backgroundColor: 'var(--at-accent)', borderColor: 'var(--at-accent)' }
+                        : undefined
+                    }
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 {video.duration && (
-                  <span className="absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
+                  <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-black/80 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
                     {video.duration}
                   </span>
                 )}
-              </button>
+              </div>
 
               <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
                 <button
@@ -269,7 +306,8 @@ export function ChannelView({
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

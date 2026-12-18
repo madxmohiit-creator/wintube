@@ -18,6 +18,11 @@ interface SearchViewProps {
   offlineMode: boolean;
   offlineVideos: VideoItem[];
   searchHistory: string[];
+  watchLaterEnabled: boolean;
+  watchLaterIds: Set<string>;
+  filterVideo: (video: VideoItem) => boolean;
+  onToggleWatchLater: (video: VideoItem) => void;
+  onCardContextMenu: (e: React.MouseEvent, video: VideoItem) => void;
   onRecordSearch: (query: string) => void;
   onRemoveSearchHistory: (query: string) => void;
   onPasteLink: () => void;
@@ -40,6 +45,11 @@ export function SearchView({
   offlineMode,
   offlineVideos,
   searchHistory,
+  watchLaterEnabled,
+  watchLaterIds,
+  filterVideo,
+  onToggleWatchLater,
+  onCardContextMenu,
   onRecordSearch,
   onRemoveSearchHistory,
   onPasteLink,
@@ -130,7 +140,8 @@ export function SearchView({
     }
   };
 
-  const hasAnyResults = filter === 'channels' ? channelResults.length > 0 : results.length > 0;
+  const visibleResults = offlineMode ? results : results.filter(filterVideo);
+  const hasAnyResults = filter === 'channels' ? channelResults.length > 0 : visibleResults.length > 0;
 
   return (
     <div className="space-y-4 pb-8">
@@ -348,9 +359,10 @@ export function SearchView({
         </div>
       ) : filter === 'shorts' ? (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4">
-          {results.map((short) => (
+          {visibleResults.map((short) => (
             <article
               key={short.id}
+              onContextMenu={(e) => onCardContextMenu(e, short)}
               className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-transform duration-150 hover:-translate-y-0.5"
             >
               <button
@@ -386,29 +398,56 @@ export function SearchView({
         </div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(265px,1fr))] gap-4">
-          {results.map((video) => (
-            <article
-              key={video.id}
-              className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-transform duration-150 hover:-translate-y-0.5"
-            >
-              <button
-                type="button"
-                onClick={() => onPlayVideo(video)}
-                className="relative aspect-video w-full overflow-hidden bg-slate-950 text-left cursor-pointer"
+          {visibleResults.map((video) => {
+            const inWatchLater = watchLaterIds.has(video.id);
+            return (
+              <article
+                key={video.id}
+                onContextMenu={(e) => onCardContextMenu(e, video)}
+                className="group glass-panel flex flex-col overflow-hidden rounded-2xl transition-transform duration-150 hover:-translate-y-0.5"
               >
-                <img
-                  src={video.thumbnailUrl}
-                  alt={video.title}
-                  referrerPolicy="no-referrer"
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
-                />
-                {video.duration && (
-                  <span className="absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
-                    {video.duration}
-                  </span>
-                )}
-              </button>
+                <div className="relative aspect-video w-full overflow-hidden bg-slate-950">
+                  <button
+                    type="button"
+                    onClick={() => onPlayVideo(video)}
+                    className="h-full w-full text-left cursor-pointer"
+                  >
+                    <img
+                      src={video.thumbnailUrl}
+                      alt={video.title}
+                      referrerPolicy="no-referrer"
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                    />
+                  </button>
+                  {watchLaterEnabled && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatchLater(video);
+                      }}
+                      title={inWatchLater ? 'Remove from Watch Later' : 'Save to Watch Later'}
+                      className={`absolute top-2 right-2 flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-md transition-opacity cursor-pointer ${
+                        inWatchLater
+                          ? 'opacity-100 text-white'
+                          : 'opacity-0 group-hover:opacity-100 border-white/20 bg-black/70 text-slate-100 hover:bg-black/90'
+                      }`}
+                      style={
+                        inWatchLater
+                          ? { backgroundColor: 'var(--at-accent)', borderColor: 'var(--at-accent)' }
+                          : undefined
+                      }
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {video.duration && (
+                    <span className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-black/85 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-white">
+                      {video.duration}
+                    </span>
+                  )}
+                </div>
 
               <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
                 <button
@@ -466,7 +505,8 @@ export function SearchView({
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

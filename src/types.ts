@@ -30,6 +30,8 @@ export interface ThemeConfig {
   vibrancyMode: 'mica' | 'acrylic' | 'solid';
 }
 
+export type DefaultDownloadQuality = '2160p' | '1080p' | '720p' | '480p' | 'Audio M4A';
+
 export interface AppSettings {
   ambientMode: boolean;
   sponsorblockEnabled: boolean;
@@ -49,7 +51,34 @@ export interface AppSettings {
   historyEnabled: boolean;
   dockWidth: number;
   dockHeight: number;
+  volume: number; // 0.0–1.0 persisted like native ThemeSettings::volume
   downloadDir: string;
+
+  // Quality of Life toggles (each independently enable/disable in Settings)
+  holdBoostEnabled: boolean;
+  doubleClickSeekEnabled: boolean;
+  arrowVolumeEnabled: boolean;
+  timestampNotesEnabled: boolean;
+  autoPauseHiddenEnabled: boolean;
+  watchLaterEnabled: boolean;
+  hideWatchedEnabled: boolean;
+  channelFilterEnabled: boolean;
+  mutedChannels: string[];
+  filteredKeywords: string[];
+  importSubscriptionsEnabled: boolean;
+  playlistToolsEnabled: boolean;
+  persistQueueEnabled: boolean;
+  smartNamingEnabled: boolean;
+  defaultDownloadQuality: DefaultDownloadQuality;
+  filenameTemplate: string;
+  downloadLimitsEnabled: boolean;
+  maxConcurrentDownloads: 1 | 2 | 3;
+  bandwidthCapMbps: number; // 0 = Unlimited
+  clipboardWatcherEnabled: boolean;
+  contextMenuEnabled: boolean;
+  commandPaletteEnabled: boolean;
+  updateCheckerEnabled: boolean;
+  updateRepo: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -71,8 +100,43 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   historyEnabled: true,
   dockWidth: 632,
   dockHeight: 58,
+  volume: 1.0,
   downloadDir: 'C:\\Users\\You\\Videos\\WinTube',
+
+  // Quality of Life defaults
+  holdBoostEnabled: true,
+  doubleClickSeekEnabled: true,
+  arrowVolumeEnabled: true,
+  timestampNotesEnabled: true,
+  autoPauseHiddenEnabled: false,
+  watchLaterEnabled: true,
+  hideWatchedEnabled: false,
+  channelFilterEnabled: true,
+  mutedChannels: [],
+  filteredKeywords: [],
+  importSubscriptionsEnabled: true,
+  playlistToolsEnabled: true,
+  persistQueueEnabled: true,
+  smartNamingEnabled: true,
+  defaultDownloadQuality: '1080p',
+  filenameTemplate: '{channel} - {title} [{quality}]',
+  downloadLimitsEnabled: true,
+  maxConcurrentDownloads: 2,
+  bandwidthCapMbps: 0,
+  clipboardWatcherEnabled: false,
+  contextMenuEnabled: true,
+  commandPaletteEnabled: true,
+  updateCheckerEnabled: true,
+  updateRepo: '',
 };
+
+export interface TimestampNote {
+  id: string;
+  videoId: string;
+  seconds: number;
+  label: string;
+  createdAt: number;
+}
 
 export interface SponsorSegment {
   category: string;
@@ -180,7 +244,7 @@ export interface DownloadTask {
   id: string;
   video: VideoItem;
   quality: string;
-  format: 'MP4' | 'OPUS';
+  format: 'MP4' | 'M4A';
   status: DownloadStatus;
   progress: number;
   totalMb: number;
@@ -198,4 +262,12 @@ export interface WatchHistoryEntry {
   lastWatchedAt: number;
   resumeSecs?: number;
   video?: VideoItem;
+}
+
+export interface UpdateCheckState {
+  status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseUrl?: string;
+  message?: string;
 }

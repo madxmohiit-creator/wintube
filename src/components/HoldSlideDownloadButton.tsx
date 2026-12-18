@@ -22,7 +22,7 @@ export const GTA_WHEEL_OPTIONS: RadialQualityOption[] = [
   { id: '720p', shortLabel: '720p', subLabel: 'HD', fullLabel: '720p HD', mbPerMin: 11.5 },
   { id: '480p', shortLabel: '480p', subLabel: 'Standard', fullLabel: '480p Standard', mbPerMin: 5.8 },
   { id: '360p', shortLabel: '360p', subLabel: 'Saver', fullLabel: '360p Data Saver', mbPerMin: 3.4 },
-  { id: 'Audio', shortLabel: 'Audio', subLabel: 'OPUS', fullLabel: 'Audio Only', mbPerMin: 1.2, isAudio: true },
+  { id: 'Audio', shortLabel: 'Audio', subLabel: 'M4A', fullLabel: 'Audio Only', mbPerMin: 1.2, isAudio: true },
 ];
 
 const WHEEL_SIZE = 256;
@@ -400,7 +400,7 @@ export function HoldSlideDownloadButton({
                                 fontSize={9}
                                 fontWeight={600}
                               >
-                                OPUS
+                                M4A
                               </text>
                             </>
                           ) : (

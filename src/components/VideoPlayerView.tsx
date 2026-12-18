@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
+  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronUp,
@@ -19,8 +20,10 @@ import {
   Repeat,
   RotateCcw,
   RotateCw,
+  StickyNote,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -30,6 +33,7 @@ import type {
   CaptionTrackOption,
   SponsorSegment,
   StreamFormat,
+  TimestampNote,
   VideoChapter,
   VideoComment,
   VideoEngagement,
@@ -51,7 +55,7 @@ const FALLBACK_PLAYER_LANGUAGES: CaptionTrackOption[] = [
 ];
 
 const EQ_LABELS = ['Flat', 'Bass', 'Vocal', 'Cinema', 'Night'];
-const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 interface VideoPlayerViewProps {
   video: VideoItem;
@@ -69,6 +73,7 @@ interface VideoPlayerViewProps {
   onToggleSubscribe: (channel: { id: string; name: string }) => void;
   onTogglePlay: () => void;
   onToggleMute: () => void;
+  onSetVolume: (vol01: number) => void;
   onChangeSpeed: (rate: number) => void;
   onSeekRelative: (delta: number) => void;
   onSeekAbsolute: (sec: number) => void;
@@ -87,6 +92,9 @@ interface VideoPlayerViewProps {
   onAddToPlaylist: (video: VideoItem) => void;
   onPlayRelated: (video: VideoItem) => void;
   onOpenChannel: (channelName: string) => void;
+  notes: TimestampNote[];
+  onAddNote: (videoId: string, seconds: number, label: string) => void;
+  onDeleteNote: (noteId: string) => void;
 }
 
 function formatClock(sec: number): string {
@@ -186,6 +194,7 @@ export function VideoPlayerView({
   onToggleSubscribe,
   onTogglePlay,
   onToggleMute,
+  onSetVolume,
   onChangeSpeed,
   onSeekRelative,
   onSeekAbsolute,
@@ -204,6 +213,9 @@ export function VideoPlayerView({
   onAddToPlaylist,
   onPlayRelated,
   onOpenChannel,
+  notes,
+  onAddNote,
+  onDeleteNote,
 }: VideoPlayerViewProps) {
   const [formats, setFormats] = useState<StreamFormat[]>([]);
   const [selectedItag, setSelectedItag] = useState<number | null>(null);
@@ -238,12 +250,27 @@ export function VideoPlayerView({
   // Custom zero-external-link YouTube IFrame controller state
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const playerBoxRef = useRef<HTMLDivElement>(null);
-  const [ytPlaying, setYtPlaying] = useState(true);
+  const [ytPlaying, setYtPlaying] = useState(isPlaying);
   const [ytTime, setYtTime] = useState(currentTime);
   const [ytDuration, setYtDuration] = useState(video.durationSeconds || 0);
-  const [volume, setVolume] = useState(100);
+  const [volume, setVolume] = useState(() =>
+    Math.round(Math.min(1, Math.max(0, settings.volume ?? 1)) * 100)
+  );
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const ytTimeReportedRef = useRef(false);
   const [hudVisible, setHudVisible] = useState(true);
   const hudTimerRef = useRef<number | null>(null);
+
+  // QoL: Hold-to-Boost 2x, edge double-click ripple, and timestamped notes draft
+  const [boostActive, setBoostActive] = useState(false);
+  const preBoostRateRef = useRef<number>(playbackRate);
+  const boostTimerRef = useRef<number | null>(null);
+  const boostTriggeredRef = useRef(false);
+  const spaceHeldRef = useRef(false);
+  const [seekRipple, setSeekRipple] = useState<{ side: 'left' | 'right'; text: string } | null>(null);
+  const seekRippleTimerRef = useRef<number | null>(null);
+  const [noteInput, setNoteInput] = useState('');
 
   const showStageToast = useCallback((msg: string) => {
     setStageToast(msg);
@@ -272,6 +299,8 @@ export function VideoPlayerView({
   useEffect(() => {
     return () => {
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+      if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
+      if (seekRippleTimerRef.current) window.clearTimeout(seekRippleTimerRef.current);
     };
   }, []);
 
@@ -308,8 +337,9 @@ export function VideoPlayerView({
     setSelectedAudioIdx(0);
     setDescriptionExpanded(false);
     skippedKeysRef.current = new Set();
+    ytTimeReportedRef.current = false;
     setEmbedStartSec(Math.floor(currentTime));
-    if (currentTime > 15 && settings.resumePlayback) {
+    if (currentTime >= 5 && settings.resumePlayback) {
       showStageToast(`Resumed from ${formatClock(currentTime)}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -322,9 +352,9 @@ export function VideoPlayerView({
     (offlineMode ? video.durationSeconds : ytDuration) || video.durationSeconds || 600
   );
 
-  // Report currentTime back to App for resume history & PiP sync
+  // Report currentTime back to App for resume history & PiP sync (skip initial mount 0)
   useEffect(() => {
-    if (!offlineMode) {
+    if (!offlineMode && ytTimeReportedRef.current) {
       onReportTime(ytTime);
     }
   }, [ytTime, offlineMode, onReportTime]);
@@ -342,6 +372,7 @@ export function VideoPlayerView({
       postYtCommand('playVideo');
       setYtPlaying(true);
     }
+    onTogglePlay();
   }, [revealHud, offlineMode, onTogglePlay, ytPlaying, postYtCommand]);
 
   const handleSeekRelative = useCallback(
@@ -408,6 +439,7 @@ export function VideoPlayerView({
         };
         if (msg.event === 'infoDelivery' && msg.info) {
           if (typeof msg.info.currentTime === 'number' && Number.isFinite(msg.info.currentTime)) {
+            ytTimeReportedRef.current = true;
             setYtTime(msg.info.currentTime);
           }
           if (
@@ -478,15 +510,64 @@ export function VideoPlayerView({
     postYtCommand('setPlaybackRate', [playbackRate]);
   }, [playbackRate, offlineMode, postYtCommand]);
 
-  // Pause iframe when external sleep timer pauses playback
+  // Sync external App play/pause transitions (sleep timer, auto-pause, global K) into iframe
+  const prevIsPlayingRef = useRef(isPlaying);
   useEffect(() => {
-    if (!isPlaying && ytPlaying && !offlineMode) {
+    if (prevIsPlayingRef.current === isPlaying) return;
+    prevIsPlayingRef.current = isPlaying;
+    if (offlineMode) return;
+    if (!isPlaying) {
       postYtCommand('pauseVideo');
       setYtPlaying(false);
+    } else {
+      postYtCommand('playVideo');
+      setYtPlaying(true);
     }
-  }, [isPlaying, ytPlaying, offlineMode, postYtCommand]);
+  }, [isPlaying, offlineMode, postYtCommand]);
 
-  // Player-specific shortcuts (C, T, F, Left/Right arrows)
+  const startBoost = useCallback(() => {
+    if (!settings.holdBoostEnabled || boostTriggeredRef.current) return;
+    boostTriggeredRef.current = true;
+    preBoostRateRef.current = playbackRate;
+    setBoostActive(true);
+    if (!offlineMode) postYtCommand('setPlaybackRate', [2]);
+  }, [settings.holdBoostEnabled, playbackRate, offlineMode, postYtCommand]);
+
+  const stopBoost = useCallback(() => {
+    if (boostTimerRef.current) {
+      window.clearTimeout(boostTimerRef.current);
+      boostTimerRef.current = null;
+    }
+    if (boostTriggeredRef.current) {
+      boostTriggeredRef.current = false;
+      setBoostActive(false);
+      if (!offlineMode) postYtCommand('setPlaybackRate', [preBoostRateRef.current]);
+    }
+  }, [offlineMode, postYtCommand]);
+
+  const triggerSeekRipple = useCallback((side: 'left' | 'right', text: string) => {
+    setSeekRipple({ side, text });
+    if (seekRippleTimerRef.current) window.clearTimeout(seekRippleTimerRef.current);
+    seekRippleTimerRef.current = window.setTimeout(() => setSeekRipple(null), 650);
+  }, []);
+
+  const adjustVolume = useCallback(
+    (nextVol: number) => {
+      const clamped = Math.min(100, Math.max(0, Math.round(nextVol)));
+      setVolume(clamped);
+      onSetVolume(clamped / 100);
+      if (!offlineMode) {
+        postYtCommand('setVolume', [clamped]);
+        if (clamped > 0 && isMuted) {
+          onToggleMute();
+        }
+      }
+      showStageToast(`Volume: ${clamped}%`);
+    },
+    [offlineMode, postYtCommand, isMuted, onToggleMute, onSetVolume, showStageToast]
+  );
+
+  // Player-specific shortcuts (C, T, F, Left/Right arrows, Up/Down volume, 0-9 seek, Hold Space 2x)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -497,13 +578,30 @@ export function VideoPlayerView({
           target.isContentEditable);
       if (isTyping) return;
       const key = e.key.toLowerCase();
-      if (key === 't') {
+
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (settings.holdBoostEnabled) {
+          if (!spaceHeldRef.current) {
+            spaceHeldRef.current = true;
+            boostTimerRef.current = window.setTimeout(() => {
+              startBoost();
+            }, 280);
+          }
+        } else {
+          handleTogglePlay();
+        }
+        return;
+      }
+
+      if (key === 't' && !e.repeat) {
         e.preventDefault();
         setTheaterMode((t) => !t);
-      } else if (key === 'f') {
+      } else if (key === 'f' && !e.repeat) {
         e.preventDefault();
         handleFullscreen();
-      } else if (key === 'c') {
+      } else if (key === 'c' && !e.repeat) {
         e.preventDefault();
         onToggleCaptionsSetting(!settings.captionsEnabled);
       } else if (e.key === 'ArrowLeft') {
@@ -512,11 +610,69 @@ export function VideoPlayerView({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         handleSeekRelative(5);
+      } else if (key === 'j') {
+        e.preventDefault();
+        handleSeekRelative(-10);
+      } else if (key === 'l') {
+        e.preventDefault();
+        handleSeekRelative(10);
+      } else if (settings.arrowVolumeEnabled && e.key === 'ArrowUp') {
+        e.preventDefault();
+        adjustVolume(volumeRef.current + 5);
+      } else if (settings.arrowVolumeEnabled && e.key === 'ArrowDown') {
+        e.preventDefault();
+        adjustVolume(volumeRef.current - 5);
+      } else if (
+        settings.arrowVolumeEnabled &&
+        /^[0-9]$/.test(e.key) &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        const pct = Number(e.key) * 10;
+        handleSeekAbsolute((pct / 100) * totalDuration);
+        showStageToast(`Jumped to ${pct}%`);
       }
     };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ' && settings.holdBoostEnabled) {
+        spaceHeldRef.current = false;
+        if (boostTriggeredRef.current) {
+          e.preventDefault();
+          stopBoost();
+        } else {
+          if (boostTimerRef.current) {
+            window.clearTimeout(boostTimerRef.current);
+            boostTimerRef.current = null;
+          }
+          handleTogglePlay();
+        }
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleFullscreen, handleSeekRelative, onToggleCaptionsSetting, settings.captionsEnabled]);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    handleFullscreen,
+    handleTogglePlay,
+    handleSeekRelative,
+    handleSeekAbsolute,
+    onToggleCaptionsSetting,
+    settings.captionsEnabled,
+    settings.holdBoostEnabled,
+    settings.arrowVolumeEnabled,
+    startBoost,
+    stopBoost,
+    adjustVolume,
+    totalDuration,
+    showStageToast,
+  ]);
 
   // Fetch stream formats, real caption tracks + full description
   useEffect(() => {
@@ -550,7 +706,8 @@ export function VideoPlayerView({
     return () => {
       cancelled = true;
     };
-  }, [video, offlineMode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video.id, offlineMode]);
 
   // Fetch SponsorBlock segments & DeArrow clean title
   useEffect(() => {
@@ -677,10 +834,12 @@ export function VideoPlayerView({
   }, [video.id, offlineMode]);
 
   const handleVolumeChange = (nextVol: number) => {
-    setVolume(nextVol);
+    const clamped = Math.min(100, Math.max(0, Math.round(nextVol)));
+    setVolume(clamped);
+    onSetVolume(clamped / 100);
     if (!offlineMode) {
-      postYtCommand('setVolume', [nextVol]);
-      if (nextVol > 0 && isMuted) {
+      postYtCommand('setVolume', [clamped]);
+      if (clamped > 0 && isMuted) {
         onToggleMute();
       }
     }
@@ -822,7 +981,9 @@ export function VideoPlayerView({
           <iframe
             ref={iframeRef}
             key={`${video.id}-${selectedLang}`}
-            src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1&playsinline=1&enablejsapi=1&mute=${
+            src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=${
+              ytPlaying ? 1 : 0
+            }&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0&disablekb=1&playsinline=1&enablejsapi=1&mute=${
               isMuted ? 1 : 0
             }${embedStartSec > 0 ? `&start=${Math.floor(embedStartSec)}` : ''}${
               selectedLang !== 'off'
@@ -840,6 +1001,9 @@ export function VideoPlayerView({
                   JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
                   '*'
                 );
+                postYtCommand('setVolume', [volumeRef.current]);
+                postYtCommand('setPlaybackRate', [playbackRate]);
+                postYtCommand(isMuted ? 'mute' : 'unMute');
                 if (selectedLang !== 'off') {
                   win.postMessage(
                     JSON.stringify({
@@ -894,14 +1058,75 @@ export function VideoPlayerView({
           </div>
         )}
 
-        {/* Click-capture surface: toggles play/pause & fullscreen */}
+        {/* Click-capture surface: hold for 2x boost, double-click edges to seek, scroll wheel volume */}
         <div
-          onClick={handleTogglePlay}
-          onDoubleClick={handleFullscreen}
+          onPointerDown={(e) => {
+            if (!settings.holdBoostEnabled || e.button !== 0) return;
+            boostTimerRef.current = window.setTimeout(() => {
+              startBoost();
+            }, 320);
+          }}
+          onPointerUp={() => {
+            if (boostTriggeredRef.current) {
+              stopBoost();
+              return;
+            }
+            if (boostTimerRef.current) {
+              window.clearTimeout(boostTimerRef.current);
+              boostTimerRef.current = null;
+            }
+            handleTogglePlay();
+          }}
+          onPointerLeave={() => stopBoost()}
+          onPointerCancel={() => stopBoost()}
+          onDoubleClick={(e) => {
+            if (settings.doubleClickSeekEnabled) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+              if (ratio < 0.33) {
+                handleSeekRelative(-10);
+                triggerSeekRipple('left', '« 10s');
+                return;
+              }
+              if (ratio > 0.67) {
+                handleSeekRelative(10);
+                triggerSeekRipple('right', '10s »');
+                return;
+              }
+            }
+            handleFullscreen();
+          }}
+          onWheel={(e) => {
+            if (!settings.arrowVolumeEnabled) return;
+            if (Math.abs(e.deltaY) < 4) return;
+            e.preventDefault();
+            adjustVolume(volume + (e.deltaY < 0 ? 5 : -5));
+          }}
           className={`absolute inset-0 transition-colors duration-200 cursor-pointer ${
             !effectivePlaying && !audioOnly ? 'bg-black/45' : 'bg-transparent'
           }`}
         />
+
+        {/* Hold-to-Boost 2x Indicator */}
+        {boostActive && (
+          <div
+            className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-full border bg-[#0b101ce0] px-4 py-1 text-xs font-extrabold text-white shadow-xl backdrop-blur-md"
+            style={{ borderColor: 'var(--at-accent)' }}
+          >
+            2× Speed Boost
+          </div>
+        )}
+
+        {/* Double-Click Edge Seek Ripple */}
+        {seekRipple && (
+          <div
+            className={`pointer-events-none absolute top-1/2 z-20 -translate-y-1/2 rounded-full border border-white/25 bg-black/70 px-5 py-3 text-sm font-bold text-white backdrop-blur-md shadow-xl ${
+              seekRipple.side === 'left' ? 'left-[14%]' : 'right-[14%]'
+            }`}
+          >
+            {seekRipple.text}
+          </div>
+        )}
 
         {!effectivePlaying && !audioOnly && (
           <div
@@ -1508,6 +1733,85 @@ export function VideoPlayerView({
             >
               {description}
             </p>
+          )}
+        </section>
+      )}
+
+      {/* Timestamped Note Bookmarks Card */}
+      {settings.timestampNotesEnabled && (
+        <section className="glass-panel rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-white">
+              <StickyNote className="h-4 w-4" style={{ color: 'var(--at-accent-text)' }} />
+              <span>Timestamped Notes ({notes.length})</span>
+            </div>
+            <span className="font-mono text-[11px] tabular-nums text-slate-400">
+              Current: {formatClock(effectiveTime)}
+            </span>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onAddNote(video.id, Math.floor(effectiveTime), noteInput.trim());
+              setNoteInput('');
+              showStageToast(`Bookmarked ${formatClock(effectiveTime)}`);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={noteInput}
+              onChange={(e) => setNoteInput(e.target.value)}
+              placeholder={`Add a note at ${formatClock(effectiveTime)} (optional label)…`}
+              className="glass-panel flex-1 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-400 focus:border-white/30 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+              style={{ backgroundColor: 'var(--at-accent)' }}
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" />
+              <span>Bookmark</span>
+            </button>
+          </form>
+
+          {notes.length > 0 && (
+            <div className="space-y-1.5">
+              {notes
+                .slice()
+                .sort((a, b) => a.seconds - b.seconds)
+                .map((note) => (
+                  <div
+                    key={note.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 hover:bg-white/10"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSeekAbsolute(note.seconds)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                    >
+                      <span
+                        className="shrink-0 font-mono text-xs font-bold tabular-nums"
+                        style={{ color: 'var(--at-accent-text)' }}
+                      >
+                        {formatClock(note.seconds)}
+                      </span>
+                      <span className="truncate text-xs text-slate-200">
+                        {note.label || 'Saved moment'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteNote(note.id)}
+                      className="rounded-md p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer shrink-0"
+                      aria-label="Delete note"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+            </div>
           )}
         </section>
       )}

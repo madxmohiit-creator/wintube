@@ -5,15 +5,19 @@ interface ShortcutsModalProps {
 }
 
 const SHORTCUTS = [
+  { keys: 'Ctrl + K', action: 'Open Command Palette (if enabled)' },
   { keys: 'Ctrl + V', action: 'Open YouTube URL or Video ID from clipboard' },
-  { keys: 'Space / K', action: 'Play or pause video' },
+  { keys: 'Space / K', action: 'Play or pause video (hold for 2× boost if enabled)' },
   { keys: 'J / L', action: 'Seek backward or forward 10 seconds' },
+  { keys: '↑ / ↓', action: 'Adjust volume ±5% (if enabled)' },
+  { keys: '0 – 9', action: 'Jump to 0%–90% of video (if enabled)' },
   { keys: 'M', action: 'Mute or unmute audio' },
   { keys: 'C', action: 'Toggle closed captions' },
   { keys: 'T', action: 'Toggle Theater Mode' },
   { keys: 'F', action: 'Toggle Fullscreen' },
   { keys: 'P', action: 'Pop out Picture-in-Picture (PiP)' },
   { keys: '1 – 5', action: 'Switch Home, Search, Playlists, Downloads, Settings' },
+  { keys: 'Right-Click', action: 'Video card quick menu (if enabled)' },
   { keys: 'Esc', action: 'Exit fullscreen, close player, or dismiss modal' },
   { keys: '?', action: 'Show or hide keyboard shortcuts' },
 ];
@@ -40,7 +44,7 @@ export function ShortcutsModal({ onClose }: ShortcutsModalProps) {
           </button>
         </div>
 
-        <div className="divide-y divide-white/5">
+        <div className="max-h-[65vh] overflow-y-auto rail-scroll divide-y divide-white/5">
           {SHORTCUTS.map((s) => (
             <div key={s.keys} className="flex items-center justify-between gap-4 py-2.5 text-xs">
               <span className="text-slate-300">{s.action}</span>
